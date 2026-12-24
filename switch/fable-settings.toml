@@ -1,0 +1,76 @@
+# Fable: The Lost Chapters for Switch - settings (this file goes next to fable.nro, in sdmc:/switch/fable/)
+# If you delete it, the game uses these same defaults. Details on the performance options: GRAPHICSMODS.md.
+# Most of this is also in the game: Switch Settings. Saving there writes this file anew, without comments.
+
+# Internal resolution: 1 = the Xbox's own (640x480), 2 = double (1280x960). The same docked and handheld.
+render_scale = 2
+
+# Shape of the picture: "stretched" = over the whole screen, "4:3" = as on the Xbox, with black bars at the sides.
+aspect_ratio = "stretched"
+
+# Frame rate cap (0 = none). The Xbox original runs at 30 fps at most; whether its game speed follows the frame rate
+# is not yet known.
+fps_cap = 30
+
+# Vertical sync (no tearing).
+vsync = true
+
+# true (default): the game believes the TV is a 720p HDTV (widescreen menus and HUD).
+xbox_720p = true
+
+# Anisotropic filtering: 0 = what the game asks for; 2, 4, 8 or 16 to force it (costs GPU time).
+anisotropic_filtering = 0
+
+# A/B/X/Y: false (default) = by position, like an Xbox controller: bottom B = Xbox A, right A = Xbox B,
+# left Y = Xbox X, top X = Xbox Y. true = by letter (Switch A = Xbox A).
+# L / R = the Xbox L / R triggers, ZL / ZR = the Xbox white / black buttons, + = Start, - = Back.
+buttons_by_name = false
+
+# deko3d is the only renderer in this build (no NVK).
+renderer = "deko3d"
+
+# deko3d: each draw's data written to CPU-cached memory (faster). If shapes break or flicker, try false.
+deko3d_cached_upload = false
+
+# deko3d: a texture the game may have changed without locking it is checked in full once every this many frames.
+# 1 = every frame (slower). If a texture is slow to update, try 1.
+texture_check_frames = 1
+
+# Performance: vertex and index data that did not change since an earlier frame is drawn from a GPU copy instead of
+# being uploaded again (every reuse is checked byte for byte). false = upload everything every frame.
+geometry_cache = true
+
+# Performance: only the render states the game changed since the last draw are sent to the render thread.
+state_tracking = true
+
+# Performance: the game copies each draw's vertices as it makes the draw and does not wait for the render thread.
+draw_copy = true
+
+# Performance: constants equal to the previous draw's are reused instead of uploaded again.
+reuse_constants = true
+
+# Performance: only the vertex shader constants changed since the last draw are pushed to the GPU.
+# false = the whole constant block is uploaded when any of it changes.
+vertex_constant_push = true
+
+# Performance (experimental): microseconds the render thread waits awake before sleeping. 0 = sleep at once.
+render_spin_us = 0
+
+# Clocks in MHz (0 = the console's own, untouched). Applied at start and when docking or undocking; the console's
+# are restored on exit. Official maximums: CPU 1785, GPU 921 (handheld games use up to 460), memory 1600.
+# Stock: CPU 1020; GPU 307-460 handheld, 768 docked; memory 1331 handheld, 1600 docked.
+# If you use sys-clk or Horizon OC, set cpu_mhz = 0 and set the clocks in its profile for this game instead.
+cpu_mhz = 1785
+gpu_mhz = 0
+mem_mhz = 0
+
+# true: Status Monitor Overlay / Horizon OC Monitor show FPS and resolution, ReverseNX-RT's mode is followed.
+# Needs SaltyNX; without it, it does nothing.
+saltynx = true
+
+# FPS and frame time (ms) counter at the top right. true = on at start. Hold + and - together for 3 seconds to switch
+# it on or off while playing (that is not saved here).
+fps_counter = false
+
+# For development: a sampling profiler writing logs/prof.bin (does not work in emulators). Leave false to play.
+profile = false
