@@ -109,11 +109,13 @@ O vs(uint id : SV_VertexID) {
 float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
 )";
 
-// the FPS counter (fps_counter in the settings, or + and - held together for 3 s): up to 16 characters of a
-// 5x7 pixel font over a dark box. Each character's 35 pixels come in two uints (bit row * 5 + column), so the shader
-// needs no font of its own. box: columns and rows of font pixels in the box, characters
+// the FPS counter (fps_counter in the settings, or + and - held together for 3 s): a line of up to 14 characters in a
+// 5x7 pixel font, and below it the times of the last 128 frames as bars, over a translucent box. Each character's 35
+// pixels come in two uints (bit row * 5 + column), so the shader needs no font of its own. Sizes are pixels at 720p.
+// The parts of a vector are chosen with conditions: on the console v[i] with a calculated i always read the first ones
+// ("30 FPS" came out as "33 PP"); the emulator did it right.
 const char* kHudHlsl = R"(
-cbuffer B : register(b1) { float4 box; uint4 glyphs[8]; };
+cbuffer B : register(b1) { float4 box; uint4 glyphs[8]; float4 times[32]; };
 struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
 O vs(uint id : SV_VertexID) {
     O o;
@@ -123,18 +125,36 @@ O vs(uint id : SV_VertexID) {
     return o;
 }
 float4 psmain(O i) : SV_Target {
-    int2 c = int2(floor(i.uv * box.xy)) - 1;
-    int ch = c.x / 6, col = c.x - ch * 6;
-    if (c.x >= 0 && c.y >= 0 && c.y < 7 && col < 5 && ch < (int)box.z) {
-        uint b = (uint)(c.y * 5 + col);
-        uint w = glyphs[ch >> 1][((ch & 1) << 1) | (b >> 5)];
-        if ((w >> (b & 31)) & 1) return float4(1, 1, 1, 1);
+    int2 q = int2(floor(i.uv * box.xy)) - 8;
+    if (q.x >= 0 && q.y >= 0 && q.y < 21) {
+        int2 c = q / 3;
+        int ch = c.x / 6, col = c.x - ch * 6;
+        if (col < 5 && ch < (int)box.z) {
+            uint b = (uint)(c.y * 5 + col);
+            uint4 two = glyphs[ch >> 1];
+            uint2 one = (ch & 1) != 0 ? two.zw : two.xy;
+            uint w = b >= 32 ? one.y : one.x;
+            if ((w >> (b & 31)) & 1) return float4(1, 1, 1, 0.95);
+        }
     }
-    return float4(0, 0, 0, 0.6);
+    // the graph: 128 bars of 2 pixels, the newest on the right; 48 pixels are 66.7 ms, the line is 33.3 ms (30 fps)
+    int2 g = int2(q.x, 74 - q.y);
+    if (g.x >= 0 && g.x < 256 && g.y >= 0 && g.y < 48) {
+        int n = g.x >> 1, part = n & 3;
+        float4 four = times[n >> 2];
+        float ms = part == 0 ? four.x : part == 1 ? four.y : part == 2 ? four.z : four.w;
+        if (g.y == 24) return float4(1, 1, 1, 0.5);
+        if ((float)g.y < ms * 0.72) {
+            if (ms <= 37) return float4(0.35, 0.9, 0.45, 0.75);
+            if (ms <= 52) return float4(1.0, 0.8, 0.25, 0.75);
+            return float4(1.0, 0.35, 0.3, 0.8);
+        }
+    }
+    return float4(0, 0, 0, 0.4);
 }
 )";
 
-constexpr int kHudChars = 16;
+constexpr int kHudChars = 14, kHudTimes = 128;
 
 // the 5x7 font of the counter: the characters it writes
 struct HudGlyph {
@@ -507,11 +527,14 @@ private:
     void SaveShot(Target& t);
     void SyncLocked(uint32_t data);
     void LogPerf();
-    // the FPS counter, top right over the swapchain image v
+    // the FPS counter, top middle of the swapchain image v
     void UpdateHud();
     void DrawHud(const DkImageView& v);
     bool hud_on_ = false;
     char hud_text_[kHudChars + 1] = {};
+    float hud_times_[kHudTimes] = {};  // ms, the oldest at presents_ % kHudTimes
+    std::chrono::steady_clock::time_point frame_t_{};
+    std::vector<float> frame_times_;   // since the last perf lines
     uint64_t hud_frames_ = 0;
     std::chrono::steady_clock::time_point hud_t_{}, hud_hold_{};
     bool hud_held_ = false, hud_toggled_ = false;
@@ -601,6 +624,7 @@ private:
     uint32_t check_frames_ = 1;
     uint64_t gpu_ns_ = 0, gpu_works_ = 0;
     bool timed_[kSlots] = {};
+    bool compress_ = true;  // hw_compression
     uint64_t compiles_ = 0, compile_ns_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
 
@@ -657,6 +681,7 @@ bool DekoBackend::Init(uint32_t width, uint32_t height) {
     gpu::g_native_polygons = true;  // fans, quads and polygons drawn as they are, without a rebuilt triangle list
     gpu::g_packed_strides = true;   // 6 and 3 byte vertices read as they are, not converted on the CPU
     device_.Create(false);  // ZCULL off until checked (NFSMW-NX's item 6)
+    compress_ = host::HwCompression();
     dk::CoreConfig config;
     config.slots = kSlots;
     config.upload_mb = kUploadMb;
@@ -763,7 +788,7 @@ bool DekoBackend::CreateImage(Image& im, DkImageFormat fmt, uint32_t w, uint32_t
     DkImageLayoutMaker m;
     dkImageLayoutMakerDefaults(&m, device_.device());
     m.type = type;
-    m.flags = render ? DkImageFlags_UsageRender : 0;
+    m.flags = render ? DkImageFlags_UsageRender | (compress_ ? DkImageFlags_HwCompression : 0) : 0;
     m.format = fmt;
     m.dimensions[0] = w;
     m.dimensions[1] = h;
@@ -2278,7 +2303,12 @@ void DekoBackend::UpdateHud() {
     if (presents_ == 0) {
         hud_on_ = host::FpsCounter();
         hud_t_ = now;
+    } else {
+        const float ms = std::chrono::duration<float, std::milli>(now - frame_t_).count();
+        hud_times_[presents_ % kHudTimes] = ms;
+        frame_times_.push_back(ms);
     }
+    frame_t_ = now;
     constexpr uint64_t kBoth = HidNpadButton_Plus | HidNpadButton_Minus;
     if ((input::NavButtons() & kBoth) == kBoth) {
         if (!hud_held_) hud_hold_ = now;
@@ -2298,7 +2328,8 @@ void DekoBackend::UpdateHud() {
     double el = std::chrono::duration<double>(now - hud_t_).count();
     uint64_t n = presents_ - hud_frames_;
     if (el < 0.5 || n == 0) return;
-    std::snprintf(hud_text_, sizeof(hud_text_), "%.0f FPS %.1f ms", double(n) / el, el * 1000.0 / double(n));
+    const double ms = el * 1000.0 / double(n);
+    std::snprintf(hud_text_, sizeof(hud_text_), ms < 99.95 ? "%.0f FPS %.1f ms" : "%.0f FPS %.0f ms", double(n) / el, ms);
     hud_t_ = now;
     hud_frames_ = presents_;
 }
@@ -2310,12 +2341,15 @@ void DekoBackend::DrawHud(const DkImageView& v) {
     const DkShader* vs = Module(kHudHlsl, "vs", vkshader::Stage::Vertex, hv);
     const DkShader* ps = Module(kHudHlsl, "psmain", vkshader::Stage::Pixel, hp);
     if (!vs || !ps) return;
-    // font pixels: 1 of margin around, 6 a character (5 and a gap), 7 high
-    float cols = float(n * 6 + 1), rows = 9;
+    // 8 pixels around, the text 21 high, a gap of 6, the graph 256 by 48
+    constexpr float kWidth = 272, kHeight = 91;
     struct {
         float box[4];
         uint32_t glyphs[32];
-    } c = {{cols, rows, float(n), 0}, {}};
+        float times[kHudTimes];
+    } c = {{kWidth, kHeight, float(n), 0}, {}, {}};
+    static_assert(sizeof(c) <= kUboRange);
+    for (int i = 0; i < kHudTimes; i++) c.times[i] = hud_times_[(presents_ + 1 + uint64_t(i)) % kHudTimes];
     for (int i = 0; i < n; i++) {
         uint64_t b = HudBits(hud_text_[i]);
         c.glyphs[i * 2] = uint32_t(b);
@@ -2354,10 +2388,10 @@ void DekoBackend::DrawHud(const DkImageView& v) {
     dkCmdBufBindColorWriteState(cmd, &cw);
     dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
     dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
-    // 3 screen pixels a font pixel at 720p, 4 at 1080p; 8 pixels from the screen's top right corner
-    float px = swap_h_ >= 1080 ? 4.0f : 3.0f;
-    float bw = cols * px, bh = rows * px, margin = 8;
-    SetViewport(float(swap_w_) - bw - margin, margin, bw, bh);
+    // a third larger at 1080p; at the top in the middle, where the game's own displays leave room
+    float px = swap_h_ >= 1080 ? 4.0f / 3.0f : 1.0f;
+    float bw = std::round(kWidth * px), bh = std::round(kHeight * px), margin = 8;
+    SetViewport(std::floor((float(swap_w_) - bw) / 2), margin, bw, bh);
     SetScissor(0, 0, int32_t(swap_w_), int32_t(swap_h_));
     dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
 }
@@ -2502,6 +2536,13 @@ void DekoBackend::LogPerf() {
     gpu_ns_ = gpu_works_ = 0;
     LOGR("perf: %.1f fps, screen %ux%u, guest %ux%u, render scale %.3f (deko3d)", n / secs, swap_w_, swap_h_, guest_w_,
          guest_h_, scale_);
+    if (!frame_times_.empty()) {
+        std::sort(frame_times_.begin(), frame_times_.end());
+        auto at = [&](double part) { return frame_times_[size_t(part * double(frame_times_.size() - 1))]; };
+        LOGR("perf: frame times: half under %.1f ms, 99%% under %.1f ms, longest %.1f ms (%zu frames)", at(0.5), at(0.99),
+             frame_times_.back(), frame_times_.size());
+        frame_times_.clear();
+    }
     LOGR("perf: ms a frame: rec %.2f, wait %.2f (%.2f/%.2f/%.2f/%.2f/%.2f/%.2f), rt %.2f, gpu %.2f, idle %.2f; "
          "%.0f draws, %.0f waits a frame",
          rec, wait, kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], rt, gpu_ms, idle, draws, waits);

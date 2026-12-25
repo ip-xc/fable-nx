@@ -579,6 +579,8 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]) {
     }
     k.flat = s.simple[kMShadeMode >> 2] == 0x1D00;  // D3DSHADE_FLAT
     k.two_sided = s.rs[kRsTwoSidedLighting] != 0;
+    uint32_t func = s.simple[kMAlphaFunc >> 2];
+    k.alpha_func = s.simple[kMAlphaTestEnable >> 2] && func >= 0x200 && func <= 0x207 ? func - 0x200 : 7;
     if (s.ps) {
         const uint32_t* d = s.ps->def;
         k.programmable = 1;
@@ -875,7 +877,12 @@ std::string PixelHlsl(const PixelKey& k) {
         body += "cur.rgb = saturate(cur.rgb + v1.rgb);\n";
         body += "float4 outc = float4(lerp(fogin.rgb, cur.rgb, fogin.a), cur.a);\n";
     }
-    body += "alphatest(outc.a);\n" + Hooks().Output() + "return outc;\n}\n";
+    if (k.alpha_func == 0) body += "discard;\n";
+    else if (k.alpha_func < 7) {
+        static const char* const fails[7] = {"", ">=", "!=", ">", "<=", "==", "<"};
+        body += F("if (round(outc.a * 255) %s misc.x) discard;\n", fails[k.alpha_func]);
+    }
+    body += Hooks().Output() + "return outc;\n}\n";
     s += body;
     return k.quad ? QuadHlsl(std::move(s)) : s;
 }

@@ -6,13 +6,26 @@ off. Comments in the code point here.
 Target: **Nintendo Switch V1 (Tegra X1, Erista) in handheld mode**: 3 usable CPU cores (Cortex-A57), Maxwell GPU
 with 256 CUDA cores at 307–460 MHz, 4 GB LPDDR4 shared between CPU and GPU, 1280×720 screen.
 
-Test setup so far: the Eden emulator (handheld, CPU accuracy "Accurate"). Eden makes CPU writes to GPU-visible memory
+Test setup: the Eden emulator (handheld, CPU accuracy "Accurate") and a Switch in handheld mode. Eden makes CPU writes to GPU-visible memory
 much more expensive than real hardware does, so absolute numbers differ on a console. The changes cut work that
 costs time on both.
 
-## Measurements (Oakvale, in Eden)
+## Measurements (Oakvale)
 
-With the options of this document on, Oakvale runs at 30 fps, the cap; without them it ran at 6. The geometry cache
+**On a Switch** (handheld, CPU 1785 MHz, GPU Boost), standing in front of the tavern, about 1,240 draws, 25.12.2026:
+
+| Resolution | Limit | fps | Median / 99 % of frame times | GPU | Render thread | Title thread, recording |
+|---|---|---|---|---|---|---|
+| Native | 30 | 30.0 | 29 to 33 / 45 ms | 6.5 ms | 19 ms | 6.4 ms |
+| Native | 60 | 34.4 to 35.2 | 26 / 37 ms | 6.5 ms | 19 ms | 6.2 ms |
+| 2x | 30 | 29.9 to 30.0 | 29 to 35 / 45 ms | 23.5 ms | 20 ms | 6.6 ms |
+| 2x | 60 | 31.8 to 33.3 | 28 / 40 ms | 23.5 ms | 20 ms | 6.6 ms |
+| 2x, GPU Boost off | 60 | 27.4 to 27.5 | 36 / 38 ms | 34.5 ms | 36 ms (waits for the GPU) | 6.3 ms |
+
+Before sections 9 to 13: 30 fps at Native (GPU 12.5 ms) and 19.5 to 19.8 fps at 2x (GPU 49 ms). Without a lock the title
+thread is the limit now (about 29 ms a frame, spread over thousands of small game functions).
+
+**In Eden:** With the options of this document on, Oakvale runs at 30 fps, the cap; without them it ran at 6. The geometry cache
 saves about 6 MB of uploads per frame there (1,400 hits). Other places are not measured yet.
 
 The `perf:` lines in `logs/fable.log` (every 10 s) report the values: fps, ms per frame by phase, upload split,
@@ -94,23 +107,54 @@ Core 3 belongs to the system and is never used. The log lists every placement (`
 ## 7. CPU boost clock
 `cpu_mhz = 1785` is now the default: the console's own boost clock (official maximum, also used by the system for
 loading). The game logic and the render thread are CPU bound. The console's clock is restored on exit.
-`cpu_mhz = 0` keeps the system's (needed with sys-clk or Horizon OC). The GPU clock stays the system's.
+`cpu_mhz = 0` keeps the system's (needed with sys-clk or Horizon OC). For the GPU see section 11.
 
 ## 8. Shader compilation off the game's core
 The deko3d shader compiler (uam) runs on core 2. On first appearance a new effect still stutters once while its
 shader compiles; afterwards it is in `shadercache/`.
 
+## 9. Alpha test in the shader key (GPU)
+Every pixel shader ended in an alpha test with `discard`, its function read from the constants. A shader with `discard`
+stops the GPU from rejecting hidden pixels before it shades them. The test's function is now part of the shader's key
+(`PixelKey::alpha_func`): no test, no `discard`. GPU time at 2x: 44.9 to about 38.5 ms (307 MHz). The shaders are built
+anew once after the update.
+
+## 10. Compressed render targets (GPU)
+Render targets are created with `DkImageFlags_HwCompression`, which saves memory bandwidth. At 2x: about 38.5 to 34.6 ms.
+**Off:** `hw_compression = false`.
+
+## 11. GPU Boost
+`gpu_boost` (Switch Settings) sets the GPU to 460.8 MHz in handheld mode, the highest rate the system gives titles there,
+instead of 307.2 (`switch/clocks.cpp`). At 2x: 34.5 to 23.5 ms. Docked nothing is asked for. The console's clock is
+restored on exit. Memory at 1600 MHz in handheld mode gave about 2 fps more, but is above the system's handheld rate and is not
+used.
+
+## 12. Vertices of odd sizes (render thread)
+Elements of 4 bytes in vertices whose size is not a multiple of 4 (14 bytes in Fable, 279 draws a frame in Oakvale) were
+converted to floats one by one. They are now copied to a stride of 16 and read by the GPU as they are
+(`gpu/vertex.cpp`). Assembly: 6.5 to 3.3 ms a frame.
+
+## 13. Hot functions together (title thread)
+2,500 of the 74,507 recompiled functions make up more than 99 % of the time in the profiles, but lay scattered over 35 MB.
+`game/src/game/hot_functions.h` declares them `hot`, so the linker puts them side by side: fewer misses in the
+instruction cache and the TLB. The list holds function addresses only.
+
+## 14. Game time above 30 fps
+Fable predicts when a frame will be seen by counting the frames the GPU has finished, through a callback in the push
+buffer (`D3DDevice_InsertCallback`). That callback was never called, so by the code the game's time would have run ahead above
+30 fps. It is called now (`game/src/game/timing.cpp`). Measured at 31 to 45 fps: 10.02 s of game time in 10.02 s.
+
 ---
 
 ## Options in `fable-settings.toml`
-`geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_scale`, `texture_check_frames`, `state_tracking`,
+`fps_cap`, `gpu_boost`, `hw_compression`, `geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_scale`, `texture_check_frames`, `state_tracking`,
 `draw_copy`, `reuse_constants`, `render_spin_us`, `anisotropic_filtering`. See the comments in the file.
 
 ## Known limits and next steps
-- **Game speed:** whether it follows the frame rate is not known. The cap is 30 fps, as on the Xbox.
 - **Candidates (not done):**
   - pre-record static state as command lists
   - fewer texture content checks for textures that are only sampled
-  - GPU timestamps on hardware to see whether the GPU is a limit at 460 MHz handheld
-- **Real hardware:** all numbers so far come from Eden. On a V1 the upload part is cheaper and the CPU part may be
-  slower. Measure there with the `perf:` lines.
+  - fewer copies of vertices that did not change (6.5 % of the title thread)
+  - evenly spaced frames with the 30 FPS lock (they alternate between about 28 and 45 ms)
+  - ZCULL (off, not tested)
+- **Not measured:** docked mode, other regions, fights.

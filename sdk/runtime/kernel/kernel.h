@@ -188,6 +188,8 @@ int ReleaseAll();  // the depth it held, for Reacquire
 void Reacquire(int depth);
 uint32_t OwnerId();  // diagnostic: the guest thread holding it, 0 when free
 int Waiting();
+extern bool g_report;  // FABLE diagnostic, on with the profiler: who waits for the lock and who keeps it
+void Report();
 void Preempt();  // at safe points: lets a waiting thread run as the console would have
 struct NoPreempt {  // while host locks are held around guest code
     NoPreempt();

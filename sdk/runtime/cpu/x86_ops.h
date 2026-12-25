@@ -263,3 +263,9 @@ inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
     }
     ctx.ecx = 0;
 }
+
+#if defined(__SWITCH__) && defined(__has_include)
+#if __has_include("game/hot_functions.h")
+#include "game/hot_functions.h"
+#endif
+#endif

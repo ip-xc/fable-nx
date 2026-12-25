@@ -119,6 +119,9 @@ struct Voice {
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    // FABLE diagnostic: a looping buffer the title keeps refilling, in eighths, see RingCheck
+    int ring_piece = -1, ring_changes = 0;
+    uint64_t ring_hash[8] = {};
     // ADPCM block cache
     int64_t block = -1;
     int16_t decoded[65 * 8];
@@ -263,6 +266,41 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
+// FABLE diagnostic: the title streams music and speech through looping buffers it refills behind the play position. A
+// piece that plays again unchanged was not refilled in time: heard as a stutter.
+uint32_t g_ring_pieces = 0, g_ring_repeats = 0;
+void RingCheck(Voice& v) {
+    uint32_t piece_bytes = v.loop_len / 8;
+    if (!v.looping || !v.data || piece_bytes < 64) return;
+    uint32_t at = BytesOf(v, uint32_t(v.pos));
+    if (at < v.loop_start) return;
+    int piece = int(std::min<uint32_t>((at - v.loop_start) / piece_bytes, 7));
+    if (piece == v.ring_piece) return;
+    v.ring_piece = piece;
+    uint32_t from = v.data + v.play_start + v.loop_start + uint32_t(piece) * piece_bytes;
+    uint64_t h = 1469598103934665603ull, any = 0;
+    for (uint32_t i = 0; i + 4 <= piece_bytes; i += 32) {
+        uint32_t w = R32(from + i);
+        any |= w;
+        h = (h ^ w) * 1099511628211ull;
+    }
+    if (any && v.ring_hash[piece]) {
+        if (h != v.ring_hash[piece]) v.ring_changes++;
+        if (v.ring_changes >= 4) {
+            g_ring_pieces++;
+            if (h == v.ring_hash[piece]) {
+                static int told = 0;
+                if (told++ < 60)
+                    LOGR("dsound: buffer %08X piece %d repeats (loop %u ms, %u Hz, %u channels, format %u)", v.obj, piece,
+                         uint32_t(uint64_t(FramesOf(v, v.loop_len)) * 1000 / std::max<uint32_t>(v.freq ? v.freq : v.rate, 1)),
+                         v.freq ? v.freq : v.rate, v.channels, v.tag);
+                g_ring_repeats++;
+            }
+        }
+    }
+    v.ring_hash[piece] = any ? h : 0;
+}
+
 void Render(float* out, uint32_t frames) {
     std::memset(out, 0, frames * 2 * sizeof(float));
     std::lock_guard<std::recursive_mutex> lock(g_lock);
@@ -275,10 +313,14 @@ void Render(float* out, uint32_t frames) {
             if (v.stream) streams++, pending += uint32_t(v.packets.size()), held += (v.sync || v.paused) ? 1 : 0;
         LOGR("dsound: render %u, %u streams (%u held by sync or pause), %u packets queued, %u starved", renders, streams,
              held, pending, starved);
+        if (g_ring_pieces) LOGR("dsound: %u of %u pieces of refilled buffers played twice", g_ring_repeats, g_ring_pieces);
+        g_ring_pieces = g_ring_repeats = 0;
+        if (kernel::gil::g_report) kernel::gil::Report();
         starved = 0;
     }
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        if (kernel::gil::g_report && !v.stream) RingCheck(v);
         float g[8][2];
         Levels(v, g);
         // Xbox PCM voices can contain six interleaved speaker channels.

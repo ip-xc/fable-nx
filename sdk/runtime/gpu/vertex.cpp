@@ -329,6 +329,8 @@ bool RawReadable(const State& s, const Inputs& inputs) {
             // MVP05: a stride and offset its components divide (16 bit components: even; bytes: any)
             uint32_t kind = in.type & 15, comp = kind == 1 || kind == 5 ? 2 : kind == 4 ? 1 : 4;
             readable = stride % comp == 0 && in.offset % comp == 0;
+            // FABLE: 4 byte components in a vertex of 14 bytes: AddRawBuffer copies the vertices 16 bytes apart
+            if (comp == 4 && in.offset % 4 == 0) readable = true;
         }
         if (!readable) {
             // MVP05: in every log (a few lines), the reason a draw's vertices are converted on the CPU
@@ -351,6 +353,15 @@ void GatherVertices(const State& s, const DrawRange& d, const uint8_t* data, uin
     }
 }
 
+// a stream with elements of 4 byte components, which the GPU reads at multiples of 4 only
+bool NeedsDwordStride(const VertexShader& layout, int stream) {
+    for (const auto& in : layout.inputs) {
+        uint32_t kind = in.type & 15;
+        if (in.stream == stream && in.type && in.type != kTypeNone && kind != 1 && kind != 5 && kind != 4) return true;
+    }
+    return false;
+}
+
 // returns the buffer slot the stream got
 int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader::Input& in, const DrawRange& d,
                  bool dense, Assembled& out) {
@@ -360,6 +371,17 @@ int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader:
     (void)st;
     const uint8_t* data = StreamData(s, in.stream);
     int slot = int(out.buffer_count);
+    if (uint32_t wide = (stride + 3) & ~3u; wide != stride && NeedsDwordStride(layout, in.stream)) {
+        auto& g = out.gathered[out.buffer_count];
+        uint32_t n = dense ? d.span : d.count;
+        g.resize(size_t(n) * wide);
+        const uint8_t* from = data + (dense ? size_t(d.first_vertex) * stride : 0);
+        for (uint32_t i = 0; i < n; i++)
+            std::memcpy(&g[size_t(i) * wide], dense ? from + size_t(i) * stride : data + size_t(DrawVertex(s, d, i)) * stride,
+                        stride);
+        out.buffers[out.buffer_count++] = {g.data(), n * wide, wide};
+        return slot;
+    }
     if (dense) {
         out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride};
     } else {

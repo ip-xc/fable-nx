@@ -597,7 +597,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
         }
         app::FinishHandover();
     }
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::unique_lock<std::recursive_mutex> lock(g_lock);
     g_presents++;
     // the kept display is shown until the title presents its own
     kernel::SetSavedDataAddress(0);
@@ -624,7 +624,6 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
         }
     }
     if (trace_boot) LOGR("MVP05 swap: present complete");
-    app::Pace();
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
     for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
@@ -636,6 +635,15 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     g_state.rt = SurfaceOf(Dev(kDevRenderTarget));
     uint32_t n = Dev(kDevSwapCount) + 1;
     SetDev(kDevSwapCount, n);
+    // FABLE: the title waits here for most of a frame. The other guest threads, the sound's mixer among them, run
+    // meanwhile. g_lock goes first: a thread that has the guest lock may be waiting for it.
+    gpu::Backend* const backend = g_backend.get();
+    lock.unlock();
+    {
+        kernel::GilRelease others;
+        if (backend) backend->WaitFrame();
+        app::Pace();
+    }
     return n;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -32,6 +33,9 @@ struct PixelKey {
     uint32_t flat = 0, two_sided = 0;
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
+    // the alpha test's function, D3DCMP order from 0 = never to 7 = always (no test: no discard in the shader, so the
+    // GPU can reject hidden pixels before it shades them)
+    uint32_t alpha_func = 0;
     bool operator==(const PixelKey& o) const;
 };
 

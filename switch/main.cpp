@@ -82,9 +82,10 @@ bool g_dk_cached_upload = false;  // off until verified for Fable
 uint32_t g_texture_check_frames = 1;  // FABLE: every frame
 // geometry_cache: vertex and index data that did not change drawn from a GPU copy (GRAPHICSMODS.md)
 bool g_geometry_cache = true;
+bool g_hw_compression = true;  // hw_compression: render targets in the GPU's compressed layout
 // profile: the sampling profiler (profiler.cpp) writes logs/prof.bin
 bool g_profile = false;
-// fps_counter: the FPS and frame time counter at the top right is on at start
+// fps_counter: the FPS and frame time counter at the top is on at start
 bool g_fps_counter = false;
 // render_scale: the internal resolution as a multiple of the Xbox's 640x480 (1 = native, 2 = 1280x960), docked or not
 constexpr uint32_t kDefaultRenderScale = 2;
@@ -103,6 +104,7 @@ bool DekoCachedUpload() { return g_dk_cached_upload; }
 uint32_t TextureCheckFrames() { return g_texture_check_frames; }
 bool GeometryCache() { return g_geometry_cache; }
 bool FpsCounter() { return g_fps_counter; }
+bool HwCompression() { return g_hw_compression; }
 
 uint32_t MenuGet(uint32_t action) {
     switch (action) {
@@ -112,6 +114,8 @@ uint32_t MenuGet(uint32_t action) {
         case fable_menu::kGeometryCache: return g_file_geometry_cache;
         case fable_menu::kStateTracking: return g_file_track_state;
         case fable_menu::kConstantPush: return g_file_vsc_push;
+        case fable_menu::kFramerate: return app::Get().fps_cap != 30;
+        case fable_menu::kGpuBoost: return host::GpuBoost();
         case fable_menu::kButtonLayout: return g_buttons_by_name;
         case fable_menu::kAspectRatio: return g_original_aspect;
     }
@@ -126,14 +130,16 @@ void MenuSet(uint32_t action, uint32_t value) {
         case fable_menu::kGeometryCache: g_file_geometry_cache = value != 0; break;
         case fable_menu::kStateTracking: g_file_track_state = value != 0; break;
         case fable_menu::kConstantPush: g_file_vsc_push = value != 0; break;
+        case fable_menu::kFramerate: app::Get().fps_cap = value ? 60 : 30; break;
+        case fable_menu::kGpuBoost: host::SetGpuBoost(value != 0); break;
         case fable_menu::kButtonLayout: g_buttons_by_name = value != 0; break;
         case fable_menu::kAspectRatio: g_original_aspect = value != 0; break;
     }
 }
 
-// the defaults of app::DefaultSettings: all of these on
+// the defaults of app::DefaultSettings: 2x, 30 fps, all others on
 void MenuReset(uint32_t action) {
-    MenuSet(action, action == fable_menu::kRenderScale ? kDefaultRenderScale - 1 : 1);
+    MenuSet(action, action == fable_menu::kRenderScale ? kDefaultRenderScale - 1 : action != fable_menu::kFramerate);
 }
 
 void MenuSave() { app::Save(); }
@@ -167,6 +173,8 @@ toml::table Table() {
                   {"fps_counter", g_fps_counter},
                   {"reuse_constants", gpu::g_reuse_constants.load()},
                   {"vertex_constant_push", g_file_vsc_push},
+                  {"gpu_boost", host::GpuBoost()},
+                  {"hw_compression", g_hw_compression},
                   {"cpu_mhz", int64_t(host::ClockWanted("cpu"))},
                   {"gpu_mhz", int64_t(host::ClockWanted("gpu"))},
                   {"mem_mhz", int64_t(host::ClockWanted("mem"))}};
@@ -228,6 +236,8 @@ void Load() {
     g_saltynx = t["saltynx"].value_or(g_saltynx);
     g_profile = t["profile"].value_or(g_profile);
     g_fps_counter = t["fps_counter"].value_or(g_fps_counter);
+    host::SetGpuBoost(t["gpu_boost"].value_or(true));
+    g_hw_compression = t["hw_compression"].value_or(g_hw_compression);
     gpu::g_reuse_constants = t["reuse_constants"].value_or(gpu::g_reuse_constants.load());
     gpu::g_vsc_push = t["vertex_constant_push"].value_or(gpu::g_vsc_push);
     g_file_geometry_cache = g_geometry_cache;
@@ -438,6 +448,7 @@ int main(int, char**) {
     g_docked = host::OverlaysDocked(g_op_mode == AppletOperationMode_Console);
     app::LogSystem();
     host::ApplyClocks();
+    kernel::gil::g_report = g_profile;
     if (g_profile) host::StartProfiler();
 
     if (!TitleMode()) {

@@ -4,6 +4,7 @@
 #include <switch.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "core/log.h"
@@ -59,6 +60,19 @@ bool SetHz(const Domain& d, uint32_t hz) {
 
 bool g_open = false;
 
+// gpu_boost: in handheld mode the GPU at 460.8 MHz, the highest rate the system itself gives titles there, instead of
+// 307.2. Docked the system's own rate is higher and stays. A gpu_mhz in the settings goes before it.
+constexpr uint32_t kBoostMhz = 460, kHandheldHz = 307200000;
+std::atomic<bool> g_boost{true}, g_boost_changed{false};
+
+bool Docked() { return appletGetOperationMode() == AppletOperationMode_Console; }
+bool IsGpu(const Domain& d) { return d.id == PcvModuleId_GPU; }
+
+uint32_t Want(const Domain& d) {
+    if (d.want_mhz) return std::min(d.want_mhz, d.max_mhz);
+    return IsGpu(d) && g_boost && !Docked() ? kBoostMhz : 0;
+}
+
 bool Open() {
     if (g_open) return true;
     Result rc = UseClkrst() ? clkrstInitialize() : pcvInitialize();
@@ -79,6 +93,18 @@ void SetClockWanted(const char* name, uint32_t mhz) {
         if (!std::strcmp(d.name, name)) d.want_mhz = mhz;
 }
 
+bool GpuBoost() { return g_boost; }
+void SetGpuBoost(bool on) {
+    if (g_boost.exchange(on) != on) g_boost_changed = true;
+}
+
+uint32_t ClockNow(const char* name) {
+    if (Open())
+        for (const Domain& d : g_domains)
+            if (!std::strcmp(d.name, name)) return GetHz(d) / 1000000u;
+    return 0;
+}
+
 uint32_t ClockWanted(const char* name) {
     for (const Domain& d : g_domains)
         if (!std::strcmp(d.name, name)) return d.want_mhz;
@@ -88,15 +114,24 @@ uint32_t ClockWanted(const char* name) {
 // at start and after each docked/handheld change, which puts the system's back
 void ApplyClocks() {
     bool any = false;
-    for (const Domain& d : g_domains) any |= d.want_mhz != 0;
+    for (const Domain& d : g_domains) any |= Want(d) != 0 || d.original_hz != 0;
     if (!any || !Open()) return;
     for (Domain& d : g_domains) {
-        if (!d.want_mhz) continue;
-        if (!d.original_hz) d.original_hz = GetHz(d);
-        uint32_t mhz = std::min(d.want_mhz, d.max_mhz);
+        const uint32_t mhz = Want(d);
+        if (!mhz) {
+            // no longer ours: put back, but docked the system has set its own rate already
+            if (d.original_hz && !(IsGpu(d) && Docked())) SetHz(d, d.original_hz);
+            d.original_hz = 0;
+            continue;
+        }
+        if (!d.original_hz) {
+            d.original_hz = GetHz(d);
+            // just undocked: still the docked rate, not one to go back to in handheld mode
+            if (IsGpu(d) && !Docked() && d.original_hz > kBoostMhz * 1001000u) d.original_hz = kHandheldHz;
+        }
         bool ok = SetHz(d, mhz * 1000000u);
-        LOGR("clocks: %s %u MHz asked%s, now %u MHz (was %u MHz)", d.name, d.want_mhz,
-             mhz != d.want_mhz ? ", capped" : "", GetHz(d) / 1000000u, d.original_hz / 1000000u);
+        LOGR("clocks: %s %u MHz asked%s, now %u MHz (was %u MHz)", d.name, mhz,
+             d.want_mhz > mhz ? ", capped" : "", GetHz(d) / 1000000u, d.original_hz / 1000000u);
         if (!ok) LOGE("clocks: %s could not be set", d.name);
     }
 }
@@ -106,13 +141,15 @@ void ApplyClocks() {
 void WatchClocks() {
     static uint64_t next = 0;
     static uint32_t resets = 0;
+    if (g_boost_changed.exchange(false)) ApplyClocks();
     if (!g_open) return;
     uint64_t now = armTicksToNs(armGetSystemTick());
     if (now < next) return;
     next = now + 1000000000ull;
     for (Domain& d : g_domains) {
-        if (!d.want_mhz) continue;
-        uint32_t want = std::min(d.want_mhz, d.max_mhz), is = GetHz(d) / 1000000u;
+        const uint32_t want = Want(d);
+        if (!want) continue;
+        uint32_t is = GetHz(d) / 1000000u;
         if (is == want) continue;
         ++resets;
         if (resets <= 10 || resets % 60 == 0)

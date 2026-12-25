@@ -37,7 +37,11 @@ void MenuSet(uint32_t action, uint32_t value);
 void MenuReset(uint32_t action);
 void MenuSave();
 // cpu_mhz, gpu_mhz, mem_mhz from the settings (clocks.cpp): name is "cpu", "gpu" or "mem", 0 the system's clock
+void SetGpuBoost(bool on);  // takes effect with the next WatchClocks
+bool GpuBoost();
+uint32_t ClockNow(const char* name);  // MHz, 0 unknown
 void SetClockWanted(const char* name, uint32_t mhz);
+bool HwCompression();
 uint32_t ClockWanted(const char* name);
 void ApplyClocks();    // at start and after each docked/handheld change
 void RestoreClocks();  // the system's clocks back

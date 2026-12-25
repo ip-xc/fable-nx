@@ -2,13 +2,16 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <map>
-#ifdef __SWITCH__
+#include <memory>
+#ifndef _WIN32
 #include <cerrno>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#include <io.h>
 #endif
 
 #include "kernel/disc.h"
@@ -42,6 +45,8 @@ std::string Normalize(std::string p) {
     return out;
 }
 
+bool HostExists(const fs::path& p);
+
 // host lookup that ignores case on file systems that do not
 fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
     fs::path cur = dir;
@@ -53,7 +58,7 @@ fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
         }
         fs::path direct = cur / part;
         std::error_code ec;
-        if (fs::exists(direct, ec)) {
+        if (HostExists(direct)) {
             cur = direct;
             continue;
         }
@@ -71,10 +76,51 @@ fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
     return cur;
 }
 
+// A file on the host, open once however many handles the title has to it. The Switch's card will not open a file a
+// second time while a handle to it can write, not even for stat or truncate by name; Fable asks for the size and the
+// attributes of the files it is unpacking, and took the refusal for a damaged disc.
+struct HostFile {
+    std::string key;  // in g_open
+    fs::path path;
+    FILE* fp = nullptr;
+    bool writable = false;
+    int handles = 0;
+    bool remove = false;  // when the last handle closes
+    uint64_t time = 0;  // as it was when opened
+    std::mutex io;      // seek and transfer stay together. Taken after g_open_lock, never before it
+};
+std::mutex g_open_lock;
+std::map<std::string, std::unique_ptr<HostFile>> g_open;
+
+std::string OpenKey(const fs::path& p) {
+    std::string k = Upper(p.string());
+    std::replace(k.begin(), k.end(), '\\', '/');
+    return k;
+}
+
+// with g_open_lock held
+HostFile* FindOpen(const fs::path& p) {
+    auto it = g_open.find(OpenKey(p));
+    return it == g_open.end() ? nullptr : it->second.get();
+}
+
+// one handle less; the last one closes the file, and removes it when any of them asked for that
+void CloseShared(HostFile* h, bool remove) {
+    std::lock_guard<std::mutex> open(g_open_lock);
+    h->remove |= remove;
+    if (--h->handles) return;
+    if (h->fp) std::fclose(h->fp);
+    const bool gone = h->remove;
+    const fs::path path = h->path;
+    g_open.erase(std::string(h->key));
+    std::error_code ec;
+    if (gone) fs::remove(path, ec);
+}
+
 struct File : Object {
     fs::path host;
     std::string xbox;
-    FILE* fp = nullptr;
+    HostFile* hf = nullptr;  // from OpenShared
     const Disc::Entry* entry = nullptr;  // on the disc image instead of a host path
     std::shared_ptr<const std::vector<uint8_t>> mem;  // changed by a FilePatch: read from here, never written
     bool dir = false;
@@ -88,11 +134,12 @@ struct File : Object {
     // completing, as the console's asynchronous I/O does, so ReadFile with an OVERLAPPED reports ERROR_IO_PENDING.
     // A title's music streamer may take an immediate success for the end of the stream.
     bool async = false;
-    std::mutex io;  // threads sharing a handle: seek and transfer stay together
+    std::mutex io;  // for a file on the disc image; on the host HostFile::io
     File() : Object(ObjType::File) {}
     ~File() override {
-        if (fp) std::fclose(fp);
-        if (delete_on_close) {
+        if (hf) {
+            CloseShared(hf, delete_on_close);
+        } else if (delete_on_close) {
             std::error_code ec;
             fs::remove(host, ec);
         }
@@ -110,19 +157,41 @@ uint64_t ToFileTime(fs::file_time_type t) {
     return uint64_t(sys.time_since_epoch().count() / 100 + 116444736000000000ll);
 }
 
-#ifdef __SWITCH__
-// The card's file system will not open a file a second time while a handle to it can write, and stat (and
-// libstdc++'s file_size) opens it: a file the title holds open is asked through its own handle (fstat)
-static uint64_t OpenSize(FILE* fp, std::error_code& ec) {
-    struct stat st;
-    if (::fstat(fileno(fp), &st)) {
-        ec = std::error_code(errno, std::generic_category());
-        return uint64_t(-1);
+uint64_t HostTime(const fs::path& p) {
+    {
+        std::lock_guard<std::mutex> open(g_open_lock);
+        if (HostFile* h = FindOpen(p)) return h->time;
     }
-    ec.clear();
-    return uint64_t(st.st_size);
+#ifdef __SWITCH__
+    struct stat st;
+    if (::stat(p.c_str(), &st)) return 116444736000000000ull;
+    return uint64_t(st.st_mtime) * 10000000ull + 116444736000000000ull;
+#else
+    std::error_code ec;
+    return ToFileTime(fs::last_write_time(p, ec));
+#endif
 }
-static uint64_t HostSize(const fs::path& p, std::error_code& ec) {
+
+// the size of an open file, through its own handle
+uint64_t OpenSize(HostFile& h) {
+    std::lock_guard<std::mutex> io(h.io);
+    if (!h.fp) return 0;
+    std::fflush(h.fp);
+#ifdef _WIN32
+    _fseeki64(h.fp, 0, SEEK_END);
+    return uint64_t(_ftelli64(h.fp));
+#else
+    fseeko(h.fp, 0, SEEK_END);
+    return uint64_t(ftello(h.fp));
+#endif
+}
+
+uint64_t HostSize(const fs::path& p, std::error_code& ec) {
+    {
+        std::lock_guard<std::mutex> open(g_open_lock);
+        if (HostFile* h = FindOpen(p)) return OpenSize(*h);
+    }
+#ifdef __SWITCH__
     struct stat st;
     if (::stat(p.c_str(), &st)) {
         ec = std::error_code(errno, std::generic_category());
@@ -130,21 +199,81 @@ static uint64_t HostSize(const fs::path& p, std::error_code& ec) {
     }
     ec.clear();
     return uint64_t(st.st_size);
-}
-
-static uint64_t HostTime(const fs::path& p) {
-    struct stat st;
-    if (::stat(p.c_str(), &st)) return 116444736000000000ull;
-    return uint64_t(st.st_mtime) * 10000000ull + 116444736000000000ull;
-}
 #else
-static uint64_t HostSize(const fs::path& p, std::error_code& ec) { return fs::file_size(p, ec); }
-
-static uint64_t HostTime(const fs::path& p) {
-    std::error_code ec;
-    return ToFileTime(fs::last_write_time(p, ec));
-}
+    return fs::file_size(p, ec);
 #endif
+}
+
+bool HostExists(const fs::path& p) {
+    {
+        std::lock_guard<std::mutex> open(g_open_lock);
+        if (FindOpen(p)) return true;
+    }
+    std::error_code ec;
+    return fs::exists(p, ec);
+}
+
+bool HostIsDir(const fs::path& p) {
+    {
+        std::lock_guard<std::mutex> open(g_open_lock);
+        if (FindOpen(p)) return false;
+    }
+    std::error_code ec;
+    return fs::is_directory(p, ec);
+}
+
+// cuts or extends an open file, through its own handle
+bool ResizeOpen(HostFile& h, uint64_t size) {
+    std::lock_guard<std::mutex> io(h.io);
+    if (!h.fp || !h.writable) return false;
+    std::fflush(h.fp);
+#ifdef _WIN32
+    return _chsize_s(_fileno(h.fp), int64_t(size)) == 0;
+#else
+    return ::ftruncate(fileno(h.fp), off_t(size)) == 0;
+#endif
+}
+
+// the file for one more handle: the one already open, or opened now; empty makes it (again) with no bytes. Null when
+// the host refuses. A file that only opens for reading comes back so (writable)
+HostFile* OpenShared(const fs::path& p, bool write, bool empty) {
+    std::lock_guard<std::mutex> open(g_open_lock);
+    if (HostFile* h = FindOpen(p)) {
+        if (write && !h->writable) {
+            std::lock_guard<std::mutex> io(h->io);
+            if (h->fp) std::fclose(h->fp);
+            h->fp = std::fopen(p.string().c_str(), "r+b");
+            h->writable = h->fp != nullptr;
+            if (!h->fp) h->fp = std::fopen(p.string().c_str(), "rb");
+            if (!h->fp) LOGE("files: %s lost while opening it for writing", p.string().c_str());
+        }
+        if (!h->fp || (empty && (!h->writable || !ResizeOpen(*h, 0)))) return nullptr;
+        h->handles++;
+        return h;
+    }
+    auto h = std::make_unique<HostFile>();
+    h->key = OpenKey(p);
+    h->path = p;
+#ifdef __SWITCH__
+    struct stat st;
+    // a file made now has no time on the card yet
+    h->time = 116444736000000000ull + uint64_t(empty || ::stat(p.c_str(), &st) ? std::time(nullptr) : st.st_mtime) * 10000000ull;
+#else
+    std::error_code ec;
+    h->time = ToFileTime(empty ? fs::file_time_type::clock::now() : fs::last_write_time(p, ec));
+#endif
+    h->writable = write || empty;
+    h->fp = std::fopen(p.string().c_str(), empty ? "w+b" : write ? "r+b" : "rb");
+    if (!h->fp && write && !empty) {  // read only media
+        h->writable = false;
+        h->fp = std::fopen(p.string().c_str(), "rb");
+    }
+    if (!h->fp) return nullptr;
+    h->handles = 1;
+    HostFile* got = h.get();
+    g_open[got->key] = std::move(h);
+    return got;
+}
 
 void FillNetworkInfo(uint32_t out, uint64_t t, uint64_t size, bool dir) {
     for (int i = 0; i < 4; i++) W64(out + i * 8, t);
@@ -155,7 +284,7 @@ void FillNetworkInfo(uint32_t out, uint64_t t, uint64_t size, bool dir) {
 
 void FillNetworkInfo(uint32_t out, const fs::path& p) {
     std::error_code ec;
-    bool dir = fs::is_directory(p, ec);
+    bool dir = HostIsDir(p);
     FillNetworkInfo(out, HostTime(p), dir ? 0 : HostSize(p, ec), dir);
 }
 
@@ -251,6 +380,15 @@ void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
     for (auto& [k, v] : g_devices) {
         std::error_code ec;
         fs::create_directories(v, ec);
+    }
+    // FABLE: the first start unpacks the disc's archives to Z:\data and writes this marker at its end. A start that was
+    // broken off leaves files the title would take as they are and crash on: without the marker they are unpacked again
+    // (Z:\Saves beside them stays).
+    std::error_code ec;
+    if (!fs::exists(d / "Z" / "correct_install_marker.dat", ec) && !ec && fs::exists(d / "Z" / "data", ec)) {
+        fs::remove_all(d / "Z" / "data", ec);
+        if (ec) LOGW("files: the unfinished cache on Z: cannot be removed (%s)", ec.message().c_str());
+        else LOGR("files: unfinished cache on Z: removed, the title unpacks it again");
     }
     g_links["\\??\\D:"] = "\\Device\\CdRom0";
     g_links["\\??\\N:"] = "\\Device\\FablePageFile";
@@ -390,17 +528,27 @@ bool ReadGameFile(const std::string& xbox_path, std::vector<uint8_t>& out) {
         out.resize(t.entry->size);
         return MountedDisc()->Read(*t.entry, 0, out.data(), t.entry->size) == t.entry->size;
     }
-    std::ifstream f(t.host, std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), {});
-    return true;
+    if (t.host.empty() || !HostExists(t.host) || HostIsDir(t.host)) return false;
+    HostFile* h = OpenShared(t.host, false, false);
+    if (!h) return false;
+    out.resize(size_t(OpenSize(*h)));
+    bool ok;
+    {
+        std::lock_guard<std::mutex> io(h->io);
+        Seek(h->fp, 0);
+        ok = std::fread(out.data(), 1, out.size(), h->fp) == out.size();
+    }
+    CloseShared(h, false);
+    return ok;
 }
 
 // exports
 
+// GENERIC_WRITE, GENERIC_ALL, MAXIMUM_ALLOWED, WRITE_DAC/OWNER, DELETE, FILE_WRITE_DATA/APPEND/EA/ATTRIBUTES
+constexpr uint32_t kWriteAccess = 0x520D0116u;
+
 KERNEL_EXPORT(190, NtCreateFile, 9) {
     uint32_t handle_out = a[0], access = a[1], attrs = a[2], iosb = a[3], disposition = a[7], options = a[8];
-    (void)access;
     uint32_t root;
     std::string name = ObjectName(attrs, &root);
     Target t = Resolve(name, root);
@@ -412,8 +560,8 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
         return kObjectPathNotFound;
     }
     std::error_code ec;
-    bool exists = fs::exists(host, ec);
-    bool is_dir = exists && fs::is_directory(host, ec);
+    bool exists = HostExists(host);
+    bool is_dir = exists && HostIsDir(host);
     bool want_dir = options & 1;
     uint32_t info = 1;  // FILE_OPENED
     if (want_dir || is_dir) {
@@ -440,11 +588,11 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
         IoStatus(iosb, kSuccess, info);
         return kSuccess;
     }
-    const char* mode = nullptr;
+    bool empty = false;  // no bytes at first
     switch (disposition) {
         case 0:  // supersede
         case 5:  // overwrite if
-            mode = "w+b";
+            empty = true;
             info = exists ? 3 : 2;
             break;
         case 1:  // open
@@ -453,18 +601,17 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
                 IoStatus(iosb, kObjectNameNotFound, 5);
                 return kObjectNameNotFound;
             }
-            mode = "r+b";
             break;
         case 2:  // create
             if (exists) {
                 IoStatus(iosb, kObjectNameCollision, 4);
                 return kObjectNameCollision;
             }
-            mode = "w+b";
+            empty = true;
             info = 2;
             break;
         case 3:  // open if
-            mode = exists ? "r+b" : "w+b";
+            empty = !exists;
             info = exists ? 1 : 2;
             break;
         case 4:  // overwrite
@@ -472,7 +619,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
                 IoStatus(iosb, kObjectNameNotFound, 5);
                 return kObjectNameNotFound;
             }
-            mode = "w+b";
+            empty = true;
             info = 3;
             break;
         default:
@@ -483,14 +630,11 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
         IoStatus(iosb, kObjectPathNotFound, 0);
         return kObjectPathNotFound;
     }
-#ifdef __SWITCH__
-    // a handle that can write locks the file on the card against any other open: one that only reads stays "rb"
-    // (GENERIC_WRITE, GENERIC_ALL, MAXIMUM_ALLOWED, WRITE_DAC/OWNER, DELETE, FILE_WRITE_DATA/APPEND/EA/ATTRIBUTES)
-    if (std::string(mode) == "r+b" && !(access & 0x520D0116u)) mode = "rb";
-#endif
-    FILE* fp = std::fopen(host.c_str(), mode);
-    if (!fp && std::string(mode) == "r+b") fp = std::fopen(host.c_str(), "rb");  // read only media
-    if (!fp) {
+    // before the file is open: it reads the file itself
+    std::shared_ptr<const std::vector<uint8_t>> mem;
+    if (disposition == 1 || disposition == 3) mem = Patched(name);
+    HostFile* hf = OpenShared(host, (access & kWriteAccess) != 0, empty);
+    if (!hf) {
         LOGW("NtCreateFile: cannot open %s", host.c_str());
         IoStatus(iosb, kAccessDenied, 0);
         return kAccessDenied;
@@ -498,9 +642,9 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
     auto f = std::make_shared<File>();
     f->host = host;
     f->xbox = Normalize(name);
-    f->fp = fp;
+    f->hf = hf;
+    f->mem = mem;
     f->delete_on_close = options & 0x1000;  // FILE_DELETE_ON_CLOSE
-    if (disposition == 1 || disposition == 3) f->mem = Patched(name);
     f->async = !(options & 0x30);
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, info);
@@ -517,7 +661,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     if (t.disc) return OpenOnDisc(t.entry, name, handle_out, iosb, 1, options);
     const std::string& host = t.host;
     std::error_code ec;
-    if (host.empty() || !fs::exists(host, ec)) {
+    if (host.empty() || !HostExists(host)) {
         { static int n = 0; if (n++ < 40) LOGR("files: missing %s (open, host \"%s\")", name.c_str(), host.c_str()); }  // FABLE diagnostic
         IoStatus(iosb, kObjectNameNotFound, 5);
         return host.empty() ? kObjectPathNotFound : kObjectNameNotFound;
@@ -525,17 +669,11 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     auto f = std::make_shared<File>();
     f->host = host;
     f->xbox = Normalize(name);
-    f->dir = fs::is_directory(host, ec);
+    f->dir = HostIsDir(host);
     if (!f->dir) {
-#ifdef __SWITCH__
-        // as in NtCreateFile: only a handle that writes may lock the file on the card
-        if (a[1] & 0x520D0116u) f->fp = std::fopen(host.c_str(), "r+b");
-#else
-        f->fp = std::fopen(host.c_str(), "r+b");
-#endif
-        if (!f->fp) f->fp = std::fopen(host.c_str(), "rb");
-        if (!f->fp) return kAccessDenied;
-        f->mem = Patched(name);
+        f->mem = Patched(name);  // before the file is open
+        f->hf = OpenShared(host, (a[1] & kWriteAccess) != 0, false);
+        if (!f->hf) return kAccessDenied;
     }
     f->async = !f->dir && !(options & 0x30);
     W32(handle_out, NewHandle(f));
@@ -561,13 +699,35 @@ static uint64_t Offset(File& f, uint32_t off) {
 static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     uint32_t h = a[0], event = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
     auto f = FileFromHandle(h);
-    if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
+    if (!f || (!f->hf && !f->entry)) return kInvalidHandle;
     if (write && (f->entry || f->mem)) return kAccessDenied;
     ResetEvent(*f);
-    std::lock_guard<std::mutex> lock(f->io);
+#ifdef __SWITCH__
+    // The SD card takes up to 100 ms for a transfer on the console. The thread that waits for it must not keep the guest
+    // lock: the others, the sound's mixer among them, stood still for as long (the game fills its cache on Z: while the
+    // first movies play). Nor may it wait for the file with it.
+    // The file's own lock is given back before the guest lock is taken again, as another thread may hold that one and
+    // wait for the file.
+    const bool unlocked = f->hf && !f->mem;
+#else
+    const bool unlocked = false;
+#endif
+    std::unique_lock<std::mutex> lock(f->hf ? f->hf->io : f->io, std::defer_lock);
+    if (!unlocked) lock.lock();
+    FILE* const fp = f->hf ? f->hf->fp : nullptr;
+    if (f->hf && !fp) return kInvalidHandle;
     uint64_t pos = Offset(*f, off);
-    if (f->fp && !f->mem) Seek(f->fp, pos);
+    if (fp && !f->mem && !unlocked) Seek(fp, pos);
     uint32_t n = 0;
+#ifdef __SWITCH__
+    auto transfer_unlocked = [&](void* data, uint32_t want) -> size_t {
+        GilRelease others;
+        std::lock_guard<std::mutex> file(f->hf->io);
+        if (!f->hf->fp) return 0;
+        Seek(f->hf->fp, pos + n);
+        return write ? std::fwrite(data, 1, want, f->hf->fp) : std::fread(data, 1, want, f->hf->fp);
+    };
+#endif
     // a changed file: the bytes in memory instead
     auto from_mem = [&](void* to, uint32_t want) -> size_t {
         uint64_t at = pos + n, size = f->mem->size();
@@ -585,16 +745,17 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
         chunk = std::min<uint32_t>(chunk, 1u << 20);
         bounce.resize(chunk);
         if (write) std::memcpy(bounce.data(), HostPtr(at), chunk);
-        size_t done = f->mem   ? from_mem(bounce.data(), chunk)
+        size_t done = unlocked ? transfer_unlocked(bounce.data(), chunk)
+                      : f->mem ? from_mem(bounce.data(), chunk)
                       : f->entry ? MountedDisc()->Read(*f->entry, pos + n, bounce.data(), chunk)
-                      : write  ? std::fwrite(bounce.data(), 1, chunk, f->fp)
-                               : std::fread(bounce.data(), 1, chunk, f->fp);
+                      : write  ? std::fwrite(bounce.data(), 1, chunk, fp)
+                               : std::fread(bounce.data(), 1, chunk, fp);
         if (!write) std::memcpy(HostPtr(at), bounce.data(), done);
 #else
         size_t done = f->mem   ? from_mem(HostPtr(at), chunk)
                       : f->entry ? MountedDisc()->Read(*f->entry, pos + n, HostPtr(at), chunk)
-                      : write  ? std::fwrite(HostPtr(at), 1, chunk, f->fp)
-                               : std::fread(HostPtr(at), 1, chunk, f->fp);
+                      : write  ? std::fwrite(HostPtr(at), 1, chunk, fp)
+                               : std::fread(HostPtr(at), 1, chunk, fp);
 #endif
         n += uint32_t(done);
         if (done < chunk) break;
@@ -626,14 +787,6 @@ KERNEL_EXPORT(211, NtQueryInformationFile, 5) {
     if (!f) return kInvalidHandle;
     std::error_code ec;
     uint64_t size = f->dir ? 0 : f->entry ? f->entry->size : HostSize(f->host, ec);
-    if (f->fp) {
-        std::fflush(f->fp);
-#ifdef __SWITCH__
-        size = OpenSize(f->fp, ec);
-#else
-        size = HostSize(f->host, ec);
-#endif
-    }
     if (f->mem) size = f->mem->size();
     if (ec) LOG_FIRST(8, "NtQueryInformationFile: no size for %s (%s)", f->host.string().c_str(), ec.message().c_str());
     LOGD("query %s class %u: size %llu", f->xbox.c_str(), cls, (unsigned long long)size);
@@ -673,6 +826,29 @@ KERNEL_EXPORT(211, NtQueryInformationFile, 5) {
     }
 }
 
+// the card renames no open file: closed for the moment of it
+static bool RenameHost(HostFile* h, const fs::path& from, const fs::path& to) {
+    std::lock_guard<std::mutex> open(g_open_lock);
+    std::error_code ec;
+    if (!h) {
+        fs::rename(from, to, ec);
+        return !ec;
+    }
+    if (OpenKey(to) != h->key && FindOpen(to)) return false;
+    std::lock_guard<std::mutex> io(h->io);
+    if (h->fp) std::fclose(h->fp);
+    fs::rename(h->path, to, ec);
+    if (!ec) {
+        auto node = g_open.extract(h->key);
+        h->path = to;
+        node.key() = h->key = OpenKey(to);
+        g_open.insert(std::move(node));
+    }
+    h->fp = std::fopen(h->path.string().c_str(), h->writable ? "r+b" : "rb");
+    if (!h->fp) LOGE("files: %s lost while renaming it", h->path.string().c_str());
+    return !ec && h->fp;
+}
+
 KERNEL_EXPORT(226, NtSetInformationFile, 5) {
     uint32_t h = a[0], iosb = a[1], in = a[2], cls = a[4];
     auto f = FileFromHandle(h);
@@ -685,21 +861,9 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             break;
         case 19:  // allocation: only a size below the end of file cuts it
         case 20:  // end of file
-            if (f->fp) {
-                std::lock_guard<std::mutex> lock(f->io);
-                std::fflush(f->fp);
-#ifdef __SWITCH__
-                uint64_t size = OpenSize(f->fp, ec);
-#else
-                uint64_t size = HostSize(f->host, ec);
-#endif
-                if (cls == 20 || R64(in) < size) {
-#ifdef __SWITCH__
-                    if (::truncate(f->host.c_str(), off_t(R64(in)))) ec = std::error_code(errno, std::generic_category());
-#else
-                    fs::resize_file(f->host, R64(in), ec);
-#endif
-                }
+            if (f->hf && (cls == 20 || R64(in) < OpenSize(*f->hf)) && !ResizeOpen(*f->hf, R64(in))) {
+                LOGW("files: cannot set the size of %s", f->host.string().c_str());
+                return kAccessDenied;
             }
             break;
         case 13:  // disposition
@@ -710,9 +874,7 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             std::string target = ReadAnsiString(in + 8);
             std::string host = ResolvePath(target, root);
             if (host.empty()) return kObjectPathNotFound;
-            if (f->fp) std::fflush(f->fp);
-            fs::rename(f->host, host, ec);
-            if (ec) return kAccessDenied;
+            if (!RenameHost(f->hf, f->host, host)) return kAccessDenied;
             f->host = host;
             break;
         }
@@ -831,7 +993,7 @@ KERNEL_EXPORT(210, NtQueryFullAttributesFile, 2) {
     std::string name = ReadAnsiString(R32(a[0] + 4));
     Target t = Resolve(name, R32(a[0]));
     std::error_code ec;
-    if (t.disc ? !t.entry : t.host.empty() || !fs::exists(t.host, ec)) {
+    if (t.disc ? !t.entry : t.host.empty() || !HostExists(t.host)) {
         LOG_FIRST(200, "missing %s", name.c_str());
         return kObjectNameNotFound;
     }
@@ -844,13 +1006,24 @@ KERNEL_EXPORT(210, NtQueryFullAttributesFile, 2) {
 KERNEL_EXPORT(195, NtDeleteFile, 1) {
     std::string host = ResolvePath(ReadAnsiString(R32(a[0] + 4)), R32(a[0]));
     std::error_code ec;
-    if (host.empty() || !fs::remove(host, ec)) return kObjectNameNotFound;
+    if (host.empty()) return kObjectNameNotFound;
+    {
+        std::lock_guard<std::mutex> open(g_open_lock);
+        if (HostFile* h = FindOpen(host)) {  // goes when its last handle closes
+            h->remove = true;
+            return kSuccess;
+        }
+    }
+    if (!fs::remove(host, ec)) return kObjectNameNotFound;
     return kSuccess;
 }
 
 KERNEL_EXPORT(198, NtFlushBuffersFile, 2) {
     if (auto f = FileFromHandle(a[0]))
-        if (f->fp) std::fflush(f->fp);
+        if (f->hf) {
+            std::lock_guard<std::mutex> io(f->hf->io);
+            if (f->hf->fp) std::fflush(f->hf->fp);
+        }
     IoStatus(a[1], kSuccess, 0);
     return kSuccess;
 }

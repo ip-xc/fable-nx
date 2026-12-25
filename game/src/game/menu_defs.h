@@ -22,6 +22,8 @@ enum Action : uint32_t {
     kGeometryCache,
     kStateTracking,
     kConstantPush,
+    kFramerate,
+    kGpuBoost,
     kButtonLayout = 0x5320,
     kAspectRatio = 0x5330,
     kLast = 0x53FF,

@@ -245,6 +245,7 @@ public:
     }
 
     void Present(const Surface& front) override {
+        WaitFrame();  // if the caller did not
         auto t = Clock::now();
         Cmd c{Op::Present};
         c.s1 = front;
@@ -253,9 +254,22 @@ public:
         Use(front.header);
         uint64_t id = Submit();
         g_perf_capture_ns += Ns(t);
-        // the title records one frame while the one before it draws
-        Wait(last_present_, WaitFor::Frame, nullptr);
+        wait_present_ = last_present_;
         last_present_ = id;
+    }
+
+    // the title records one frame while the one before it draws. Touches nothing another guest thread may be recording
+    void WaitFrame() override {
+        const uint64_t id = wait_present_.exchange(0);
+        if (!id || done_.load() >= id) return;
+        auto t = Clock::now();
+        {
+            std::unique_lock lock(m_);
+            done_cv_.wait(lock, [&] { return done_.load() >= id; });
+        }
+        const uint64_t ns = Ns(t);
+        g_perf_wait_ns += ns;
+        g_perf_wait_kind_ns[size_t(WaitFor::Frame)] += ns;
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -636,6 +650,7 @@ private:
     uint32_t last_written_ = 0;             // in written_ already
     std::unordered_set<uint64_t> logged_;   // perf diagnostic: read-backs named once, by address and kind
     uint64_t next_id_ = 0, last_present_ = 0;
+    std::atomic<uint64_t> wait_present_{0};  // the frame WaitFrame waits for
 
     // the render thread
     State state_;

@@ -9,9 +9,13 @@
 //   0x4B470  where the entry returns to: calls vtable[0] (finished) and switches back for good
 // A recompiled function returns through the host stack, so swapping the guest esp cannot move the host's: 0x4B440
 // returned straight to 0x4B490 on the wrong guest stack, the size it saved came out near 3 GB and the vector fill at
-// 0x1FAA0 hung the loading screen. Here each coroutine runs on a host thread of its own with a guest stack of its own;
-// resume and switch hand the turn over between it and the guest thread resuming it, which waits meanwhile. The
-// coroutine acts for that guest thread (kernel current thread, fs, SEH head swapped in and out as 0x4B440 does).
+// 0x1FAA0 hung the loading screen. Here each coroutine has a host stack and a guest stack of its own; resume and switch
+// hand the turn over between it and the guest thread resuming it. The coroutine acts for that guest thread (kernel
+// current thread, fs, SEH head swapped in and out as 0x4B440 does).
+// On the Switch the resuming thread itself moves to the coroutine's host stack (SwapStacks). A host thread for each did
+// not last: libnx never frees a detached thread, so every finished script kept 8 MB and one of the process's few thread
+// slots, until one could not be started and the title waited for it for good, minutes into Oakvale. Elsewhere each
+// coroutine still is a host thread.
 #include <condition_variable>
 #include <cstring>
 #include <memory>
@@ -19,6 +23,12 @@
 #include <unordered_map>
 #include <chrono>
 #include <thread>
+#include <vector>
+
+#ifdef __SWITCH__
+#include <cxxabi.h>
+#include <malloc.h>
+#endif
 
 #include "core/log.h"
 #include "cpu/x86_ops.h"
@@ -30,7 +40,12 @@ namespace {
 constexpr uint32_t kCurrent = 0x990A88;    // the coroutine running, read by 0x4B400 and 0x4B470
 constexpr uint32_t kFinishCall = 0x4B470;  // the return address in a fresh frame
 constexpr uint32_t kGuestStack = 0x40000;  // the title saves at most 64 KB of a coroutine's stack
+#ifdef __SWITCH__
+constexpr size_t kHostStack = size_t(2) << 20;
+constexpr uint64_t kCanary = 0x4661626C65436F21ull;  // at the end of the host stack, checked at every switch
+#else
 constexpr size_t kHostStack = size_t(8) << 20;
+#endif
 
 struct Kill {};  // unwinds a coroutine's host thread when its object goes away
 
@@ -41,6 +56,12 @@ struct Co {
     bool running = false;  // the coroutine has the turn
     bool done = false, kill = false, exited = false;
     kernel::ThreadRef owner;  // the guest thread resuming it
+#ifdef __SWITCH__
+    uint8_t* stack = nullptr;          // host stack
+    void *sp = nullptr, *back = nullptr;  // where the coroutine and the one resuming it stopped
+    Co* outer = nullptr;               // the coroutine that resumed this one
+    uint64_t eh[2] = {};               // its C++ exception state (__cxa_eh_globals), else shared with the thread
+#endif
     X86Context ctx;
 };
 
@@ -50,6 +71,156 @@ std::unordered_map<uint32_t, std::shared_ptr<Co>> g_cos;
 std::atomic<int> g_live{0};
 std::atomic<uint32_t> g_made{0};
 
+// the coroutine's guest code, from its first resume to its end
+void Guest(Co& co) {
+    X86Context& ctx = co.ctx;
+    try {
+        // the fresh frame's return: entry(argument) returns to 0x4B470
+        ctx.esp -= 4;
+        kernel::W32(ctx.esp, co.arg);
+        kernel::CallGuest(ctx, co.entry, nullptr, 0);
+        // 0x4B470: vtable[0] of the coroutine (thiscall), then it is finished
+        ctx.ecx = co.obj;
+        kernel::CallGuest(ctx, kernel::R32(kernel::R32(co.obj)), nullptr, 0);
+    } catch (const Kill&) {
+    } catch (const X86Resume& r) {
+        LOGW("coroutines: %08X left by an unwind to esp %08X", co.obj, r.esp);
+    }
+}
+
+#ifdef __SWITCH__
+// saves the registers a call keeps on this stack, notes where, and goes on from another stack saved the same way
+extern "C" void FableSwapStacks(void** from, void* to);
+__asm__(R"(
+    .section .text.FableSwapStacks, "ax", %progbits
+    .global FableSwapStacks
+    .type FableSwapStacks, %function
+    .align 4
+FableSwapStacks:
+    sub sp, sp, #160
+    stp x19, x20, [sp, #0]
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x9, sp
+    str x9, [x0]
+    mov sp, x1
+    ldp x19, x20, [sp, #0]
+    ldp x21, x22, [sp, #16]
+    ldp x23, x24, [sp, #32]
+    ldp x25, x26, [sp, #48]
+    ldp x27, x28, [sp, #64]
+    ldp x29, x30, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    add sp, sp, #160
+    ret
+    .size FableSwapStacks, .-FableSwapStacks
+    .section .text.FableCoStart, "ax", %progbits
+    .global FableCoStart
+    .type FableCoStart, %function
+    .align 4
+FableCoStart:
+    mov x0, x19
+    mov x29, xzr
+    bl FableCoMain
+    brk #0
+    .size FableCoStart, .-FableCoStart
+    .text
+)");
+extern "C" void FableCoStart();
+
+std::mutex g_stacks_lock;
+std::vector<uint8_t*> g_stacks;  // free host stacks
+
+uint8_t* TakeStack() {
+    {
+        std::lock_guard<std::mutex> lock(g_stacks_lock);
+        if (!g_stacks.empty()) {
+            uint8_t* s = g_stacks.back();
+            g_stacks.pop_back();
+            return s;
+        }
+    }
+    static std::atomic<int> count{0};
+    auto* s = static_cast<uint8_t*>(memalign(0x1000, kHostStack));
+    int n = ++count;
+    if (!s) LOGE("coroutines: no memory for host stack %d", n);
+    else if (n % 16 == 0) LOGR("coroutines: %d host stacks (%d live)", n, g_live.load());
+    if (!s) std::abort();
+    *reinterpret_cast<uint64_t*>(s) = kCanary;
+    return s;
+}
+
+// back to where the coroutine was resumed
+void Leave(Co& co) { FableSwapStacks(&co.sp, co.back); }
+
+extern "C" __attribute__((used, noreturn)) void FableCoMain(Co* co) {
+    if (!co->kill) Guest(*co);
+    co->done = co->exited = true;
+    Leave(*co);
+    __builtin_trap();
+}
+
+// the calling thread goes on as the coroutine until that hands the turn back
+void Turn(Co& co) {
+    auto* eh = reinterpret_cast<uint64_t*>(abi::__cxa_get_globals());
+    uint64_t mine[2] = {eh[0], eh[1]};
+    eh[0] = co.eh[0];
+    eh[1] = co.eh[1];
+    co.outer = t_co;
+    t_co = &co;
+    co.running = true;
+    FableSwapStacks(&co.back, co.sp);
+    co.running = false;
+    t_co = co.outer;
+    co.eh[0] = eh[0];
+    co.eh[1] = eh[1];
+    eh[0] = mine[0];
+    eh[1] = mine[1];
+    if (*reinterpret_cast<uint64_t*>(co.stack) != kCanary) {
+        LOGE("coroutines: %08X ran out of its host stack", co.obj);
+        std::abort();
+    }
+    if (co.exited) {
+        mem::FreeStack(co.stack_top);
+        g_live--;
+        std::lock_guard<std::mutex> lock(g_stacks_lock);
+        g_stacks.push_back(co.stack);
+        co.stack = nullptr;
+    }
+}
+
+void KillCo(const std::shared_ptr<Co>& co) {
+    if (co->exited) return;
+    co->kill = true;
+    if (!co->running) Turn(*co);  // it unwinds; one that is running does so at its next switch
+}
+
+void Start(const std::shared_ptr<Co>& co) {
+    co->stack = TakeStack();
+    auto* frame = reinterpret_cast<uint64_t*>(co->stack + kHostStack - 160);
+    std::memset(frame, 0, 160);
+    frame[0] = reinterpret_cast<uint64_t>(co.get());         // x19
+    frame[11] = reinterpret_cast<uint64_t>(&FableCoStart);   // x30
+    co->sp = frame;
+}
+
+// the coroutine hands the turn back; returns when it is resumed
+void HandBack(Co& co) {
+    if (co.kill) throw Kill{};
+    Leave(co);
+    if (co.kill) throw Kill{};
+}
+#else
 void Finish(Co& co) {
     std::lock_guard<std::mutex> lock(co.m);
     co.done = co.exited = true;
@@ -71,19 +242,7 @@ void Body(std::shared_ptr<Co> co) {
     }
     t_co = co.get();
     kernel::SetCurrent(co->owner);
-    X86Context& ctx = co->ctx;
-    try {
-        // the fresh frame's return: entry(argument) returns to 0x4B470
-        ctx.esp -= 4;
-        kernel::W32(ctx.esp, co->arg);
-        kernel::CallGuest(ctx, co->entry, nullptr, 0);
-        // 0x4B470: vtable[0] of the coroutine (thiscall), then it is finished
-        ctx.ecx = co->obj;
-        kernel::CallGuest(ctx, kernel::R32(kernel::R32(co->obj)), nullptr, 0);
-    } catch (const Kill&) {
-    } catch (const X86Resume& r) {
-        LOGW("coroutines: %08X left by an unwind to esp %08X", co->obj, r.esp);
-    }
+    Guest(*co);
     kernel::SetCurrent(nullptr);
     t_co = nullptr;
     mem::FreeStack(co->stack_top);
@@ -91,25 +250,11 @@ void Body(std::shared_ptr<Co> co) {
     Finish(*co);
 }
 
-// hands the turn to the coroutine and waits for it to hand it back
-void Run(X86Context& ctx, Co& co) {
-    kernel::W32(kCurrent, co.obj);
-    kernel::Thread* self = kernel::Current();
-    co.owner = kernel::CurrentRef();
-    co.ctx.fs_base = ctx.fs_base;
-    uint32_t seh = kernel::R32(ctx.fs_base);
-    kernel::W32(ctx.fs_base, co.seh);
-    X86Context* was = self ? self->ctx : nullptr;
-    if (self) self->ctx = &co.ctx;  // the watchdog shows the coroutine
-    {
-        std::unique_lock<std::mutex> lock(co.m);
-        co.running = true;
-        co.cv.notify_all();
-        co.cv.wait(lock, [&] { return !co.running; });
-    }
-    if (self) self->ctx = was;
-    co.seh = kernel::R32(ctx.fs_base);
-    kernel::W32(ctx.fs_base, seh);
+void Turn(Co& co) {
+    std::unique_lock<std::mutex> lock(co.m);
+    co.running = true;
+    co.cv.notify_all();
+    co.cv.wait(lock, [&] { return !co.running; });
 }
 
 void KillCo(const std::shared_ptr<Co>& co) {
@@ -122,6 +267,35 @@ void KillCo(const std::shared_ptr<Co>& co) {
     co->kill = true;
     co->cv.notify_all();
     co->cv.wait(lock, [&] { return co->exited; });
+}
+
+void Start(const std::shared_ptr<Co>& co) {
+    kernel::SpawnHostThread("coroutine", kHostStack, [co] { Body(co); });
+}
+
+void HandBack(Co& co) {
+    std::unique_lock<std::mutex> lock(co.m);
+    co.running = false;
+    co.cv.notify_all();
+    co.cv.wait(lock, [&] { return co.running || co.kill; });
+    if (co.kill) throw Kill{};
+}
+#endif
+
+// hands the turn to the coroutine and waits for it to hand it back
+void Run(X86Context& ctx, Co& co) {
+    kernel::W32(kCurrent, co.obj);
+    kernel::Thread* self = kernel::Current();
+    co.owner = kernel::CurrentRef();
+    co.ctx.fs_base = ctx.fs_base;
+    uint32_t seh = kernel::R32(ctx.fs_base);
+    kernel::W32(ctx.fs_base, co.seh);
+    X86Context* was = self ? self->ctx : nullptr;
+    if (self) self->ctx = &co.ctx;  // the watchdog shows the coroutine
+    Turn(co);
+    if (self) self->ctx = was;
+    co.seh = kernel::R32(ctx.fs_base);
+    kernel::W32(ctx.fs_base, seh);
 }
 
 std::shared_ptr<Co> Make(X86Context& ctx, uint32_t obj, uint32_t first) {
@@ -141,7 +315,7 @@ std::shared_ptr<Co> Make(X86Context& ctx, uint32_t obj, uint32_t first) {
     int live = ++g_live;
     if (n <= 16 || !(n % 100))
         LOGR("coroutines: %08X made (#%u, %d live), entry %08X (%08X)", obj, n, live, co->entry, co->arg);
-    kernel::SpawnHostThread("coroutine", kHostStack, [co] { Body(co); });
+    Start(co);
     return co;
 }
 
@@ -189,14 +363,10 @@ X86_FUNC(sub_0004B440) {
         ctx.esp += 4;
         return;
     }
-    {
-        std::unique_lock<std::mutex> lock(co->m);
-        co->running = false;
-        co->cv.notify_all();
-        co->cv.wait(lock, [&] { return co->running || co->kill; });
-        if (co->kill) throw Kill{};
-    }
+    HandBack(*co);
+#ifndef __SWITCH__
     kernel::SetCurrent(co->owner);
+#endif
     ctx.esp += 4;
 }
 

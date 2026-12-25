@@ -110,7 +110,7 @@ void Act(X86Context& ctx, uint32_t action, uint32_t event) {
             ShowPage(ctx, action);
             return;
         case kResetPerformance:
-            for (uint32_t a = kRenderScale; a <= kConstantPush; a++) host::MenuReset(a);
+            for (uint32_t a = kRenderScale; a <= kGpuBoost; a++) host::MenuReset(a);
             // only the title menu resets with its choices on screen; in the game the ones noted may be gone already
             if (R32(kFrontEnd))
                 for (auto& [a, widget] : g_choices) ShowChoice(ctx, widget, host::MenuGet(a));

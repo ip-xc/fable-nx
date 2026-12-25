@@ -465,12 +465,16 @@ struct Builder {
     std::vector<uint32_t> Performance(float x, float y) {
         std::vector<uint32_t> on_off{defs.Find("UI_TEXT_OFF"), defs.Find("UI_TEXT_ON")};
         std::vector<uint32_t> scale{Text("UI_TEXT_OFF", "Native"), Text("UI_TEXT_OFF", "2x")};
+        std::vector<uint32_t> rate{Text("UI_TEXT_OFF", "30 FPS"), Text("UI_TEXT_OFF", "60 FPS")};
+        constexpr float kRow = 25;  // eight rows where the game's own pages have six, 30 apart
         return {Choice("Resolution", kRenderScale, x, y, scale, true),
-                Choice("Fast Vertex Copy", kDrawCopy, x, y + 30, on_off),
-                Choice("Reuse Constants", kReuseConstants, x, y + 60, on_off),
-                Choice("Geometry Cache *", kGeometryCache, x, y + 90, on_off),
-                Choice("State Tracking *", kStateTracking, x, y + 120, on_off),
-                Choice("Partial Constants *", kConstantPush, x, y + 150, on_off)};
+                Choice("Framerate", kFramerate, x, y + kRow, rate),
+                Choice("GPU Boost", kGpuBoost, x, y + kRow * 2, on_off),
+                Choice("Fast Vertex Copy", kDrawCopy, x, y + kRow * 3, on_off),
+                Choice("Reuse Constants", kReuseConstants, x, y + kRow * 4, on_off),
+                Choice("Geometry Cache *", kGeometryCache, x, y + kRow * 5, on_off),
+                Choice("State Tracking *", kStateTracking, x, y + kRow * 6, on_off),
+                Choice("Partial Constants *", kConstantPush, x, y + kRow * 7, on_off)};
     }
     std::vector<uint32_t> Controls(float x, float y) {
         // value 0 is buttons_by_name = false
@@ -527,8 +531,8 @@ void Title(Defs& defs) {
             b.Button("Controls", kOpenControls, 0, 60)}, "UI_HELPERS_KEYBOARD");
     b.Page(kDisplayPage, "Display", "UI_FRONTEND_LIST_OPTIONS_MENU", b.Display(-100, -50), "UI_HELPERS_OPTIONS",
            {b.Note(kStretchedNote, 132, 170), b.Note(kOriginalNote, 132, 195)});
-    std::vector<uint32_t> perf = b.Performance(-100, -50);
-    perf.push_back(b.Button("Reset to Default", kResetPerformance, 0, 140));
+    std::vector<uint32_t> perf = b.Performance(-100, -65);
+    perf.push_back(b.Button("Reset to Default", kResetPerformance, 0, 138));
     b.Page(kPerformancePage, "Performance", "UI_FRONTEND_LIST_OPTIONS_MENU", perf, "UI_HELPERS_OPTIONS",
            {b.Note(kScaleNote, 132, 343), b.Note(kRestartNote, 132, 367)});
     b.Page(kControlsPage, "Controls", "UI_FRONTEND_LIST_OPTIONS_MENU", b.Controls(-100, -50), "UI_HELPERS_OPTIONS",
