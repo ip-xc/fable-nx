@@ -28,10 +28,21 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 // mapped. The only XBE code that makes such pointers (Lock2DSurface) is folded by a [[hook]] (game/src/game/hooks.cpp),
 // so the recompiled code accesses memory as it is (GRAPHICSMODS.md). PORT_FOLD_WC_ALL folds every access instead
 // (a compare per access, about 70% more code): a fallback for diagnosing a missed producer.
+// the address of an access with a small displacement (CodeGen::EaExpr): 64 bits, so base + register + displacement can
+// become one load or store with an immediate offset
+struct X86Ea {
+    uint64_t v;
+    operator uint32_t() const { return uint32_t(v); }
+};
+#define X86_EA(r, d) (X86Ea{uint64_t(uint32_t(r)) + uint64_t(int64_t(int32_t(uint32_t(d))))})
 #if defined(__SWITCH__) && defined(PORT_FOLD_WC_ALL)
 #define X86_VA(a) ((uint32_t)(a) - ((uint32_t)(a) >= 0xF0000000u ? 0x70000000u : 0u))
 #else
-#define X86_VA(a) ((uint32_t)(a))
+inline uint32_t x86_va(uint32_t a) { return a; }
+inline uint64_t x86_va(X86Ea a) { return a.v; }
+template <typename T>
+inline uint32_t x86_va(T a) { return uint32_t(a); }
+#define X86_VA(a) x86_va(a)
 #endif
 #define X86_MEM8(a) (*(uint8_t*)(base + X86_VA(a)))
 #define X86_MEM16(a) (*(x86_u16u*)(base + X86_VA(a)))
@@ -43,8 +54,15 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
 #define X86_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
 #define X86_EXTERN_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
+#if defined(__SWITCH__)
+// an alias, not a function that jumps on: a call goes straight to the code (GRAPHICSMODS.md). Still weak, so a host
+// function of the same name replaces it
+#define X86_WEAK_FUNC(name, impl) \
+    extern "C" __attribute__((weak, alias(#impl))) void name(X86Context& __restrict ctx, uint8_t* base);
+#else
 #define X86_WEAK_FUNC(name, impl) \
     extern "C" __attribute__((weak, noinline)) void name(X86Context& __restrict ctx, uint8_t* base) { impl(ctx, base); }
+#endif
 // [xbe] trace: logs the caller and arguments on entry, eax on return
 #define X86_TRACED_FUNC(name, impl, va)                                                                    \
     extern "C" __attribute__((weak, noinline)) void name(X86Context& __restrict ctx, uint8_t* base) {      \

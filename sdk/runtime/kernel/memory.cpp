@@ -38,6 +38,9 @@ static bool InPhysical(uint32_t va) {
 // granule once backed stays; decommitting zeroes it. Physical RAM is backed at kContiguousBase only: its write
 // combined view at kWriteCombineBase cannot be a second view of it here and stays unmapped.
 static constexpr uint32_t kNxGranule = 1u << 20;
+// Both the guest space and the blocks behind it start at a multiple of 2 MB. Only then can the kernel map them with 2 MB
+// pages; at any other distance it needs a page table entry for every 4 KB, and the CPU spends its time looking them up
+static constexpr uint64_t kNxLargePage = 2ull << 20;
 // FABLE: every backed run is one KCodeMemory object, and the kernel has only a small fixed pool of them (svc result
 // 0xCE01, OutOfResource, once it is spent). Fable reserves many separate heaps, so a commit backs the whole aligned
 // 16 MB chunk around it: far fewer objects, at most 16 MB of RAM per chunk touched. Chunks never cross the physical
@@ -62,7 +65,7 @@ static bool NxBack(uint32_t va, uint32_t size) {
         while (run < end && !g_nx_backed[size_t(run / kNxGranule)]) run += kNxGranule;
         size_t len = size_t(run - g);
         LOGI("memory: backing %08X+%X", uint32_t(g), uint32_t(len));
-        void* src = memalign(0x1000, len);
+        void* src = memalign(kNxLargePage, len);
         Handle h = 0;
         Result rc = src ? svcCreateCodeMemory(&h, src, len) : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
         if (R_SUCCEEDED(rc)) rc = svcControlCodeMemory(h, CodeMapOperation_MapOwner, g_base + g, len, Perm_Rw);
@@ -87,7 +90,8 @@ bool Init() {
     const uint64_t size = 1ull << 32;
 #ifdef __SWITCH__
     virtmemLock();
-    void* at = virtmemFindAslr(size, 0x10000);
+    void* at = virtmemFindAslr(size + kNxLargePage, 0x10000);  // the second argument is the guard, not an alignment
+    if (at) at = reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(at) + kNxLargePage - 1) & ~uintptr_t(kNxLargePage - 1));
     if (at) virtmemAddReservation(at, size);
     virtmemUnlock();
     g_base = static_cast<uint8_t*>(at);

@@ -83,6 +83,7 @@ uint32_t g_texture_check_frames = 1;  // FABLE: every frame
 // geometry_cache: vertex and index data that did not change drawn from a GPU copy (GRAPHICSMODS.md)
 bool g_geometry_cache = true;
 bool g_hw_compression = true;  // hw_compression: render targets in the GPU's compressed layout
+bool g_zcull = true;           // zcull: the GPU drops hidden blocks of pixels before it rasterizes them
 // frame_generation: off by default, needs the player's Lossless.dll (framegen.h)
 std::atomic<bool> g_frame_generation{false}, g_frame_generation_runs{false};
 // profile: the sampling profiler (profiler.cpp) writes logs/prof.bin
@@ -109,6 +110,7 @@ bool FpsCounter() { return g_fps_counter; }
 bool FrameGeneration() { return g_frame_generation; }
 void SetFrameGenerationRunning(bool on) { g_frame_generation_runs = on; }
 bool HwCompression() { return g_hw_compression; }
+bool Zcull() { return g_zcull; }
 
 uint32_t MenuGet(uint32_t action) {
     switch (action) {
@@ -174,6 +176,7 @@ toml::table Table() {
                   {"state_tracking", g_file_track_state},
                   {"render_spin_us", int64_t(gpu::g_render_spin_us.load())},
                   {"draw_copy", gpu::g_draw_copy.load()},
+                  {"static_vertices", gpu::g_static_vertices.load()},
                   {"saltynx", g_saltynx},
                   {"profile", g_profile},
                   {"fps_counter", g_fps_counter},
@@ -182,6 +185,7 @@ toml::table Table() {
                   {"vertex_constant_push", g_file_vsc_push},
                   {"gpu_boost", host::GpuBoost()},
                   {"hw_compression", g_hw_compression},
+                  {"zcull", g_zcull},
                   {"cpu_mhz", int64_t(host::ClockWanted("cpu"))},
                   {"gpu_mhz", int64_t(host::ClockWanted("gpu"))},
                   {"mem_mhz", int64_t(host::ClockWanted("mem"))}};
@@ -203,6 +207,7 @@ Settings DefaultSettings() {
     s.xbox_720p = true;  // the game believes the TV is a 720p HDTV
     // the optimizations (GRAPHICSMODS.md), checked on 24.12.2026: 6 to 30 fps in Oakvale
     gpu::g_draw_copy = true;  // on: the vertices copied as each draw is made, no per-draw wait
+    gpu::g_static_vertices = true;  // on: vertices that do not change are copied once, not for every draw
     gpu::g_track_state = true;  // on: the render thread compares only the render states and constants written
     gpu::g_reuse_constants = true;  // on: a draw with the previous draw's constants reuses their upload
     gpu::g_vsc_push = true;  // on: only the changed vertex constants pushed (GRAPHICSMODS.md 3)
@@ -240,12 +245,14 @@ void Load() {
     g_geometry_cache = t["geometry_cache"].value_or(g_geometry_cache);
     gpu::g_render_spin_us = std::min<uint32_t>(t["render_spin_us"].value_or(gpu::g_render_spin_us.load()), 2000);
     gpu::g_draw_copy = t["draw_copy"].value_or(gpu::g_draw_copy.load());
+    gpu::g_static_vertices = t["static_vertices"].value_or(gpu::g_static_vertices.load());
     g_saltynx = t["saltynx"].value_or(g_saltynx);
     g_profile = t["profile"].value_or(g_profile);
     g_fps_counter = t["fps_counter"].value_or(g_fps_counter);
     g_frame_generation = t["frame_generation"].value_or(false);
     host::SetGpuBoost(t["gpu_boost"].value_or(true));
     g_hw_compression = t["hw_compression"].value_or(g_hw_compression);
+    g_zcull = t["zcull"].value_or(g_zcull);
     gpu::g_reuse_constants = t["reuse_constants"].value_or(gpu::g_reuse_constants.load());
     gpu::g_vsc_push = t["vertex_constant_push"].value_or(gpu::g_vsc_push);
     g_file_geometry_cache = g_geometry_cache;

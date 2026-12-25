@@ -259,6 +259,7 @@ public:
     // interval 0 presents at once, 1 waits for vsync
     void Create(Device& dev, uint32_t width, uint32_t height, uint32_t interval, NWindow* window = nullptr);
     void Destroy();
+    void SetInterval(uint32_t interval);  // for the images presented from now on
     int Acquire();
     void Present(int image);
     DkImage& Image(int i) { return images_[i]; }

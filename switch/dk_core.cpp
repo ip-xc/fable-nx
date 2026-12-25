@@ -560,6 +560,8 @@ void Swapchain::Destroy() {
     memory_ = nullptr;
 }
 
+void Swapchain::SetInterval(uint32_t interval) { dkSwapchainSetSwapInterval(swapchain_, interval); }
+
 int Swapchain::Acquire() { return dev_->Acquire(swapchain_); }
 
 void Swapchain::Present(int image) { dev_->Present(swapchain_, image); }

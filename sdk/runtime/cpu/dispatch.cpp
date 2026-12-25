@@ -71,11 +71,37 @@ uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordina
 
 }  // namespace dispatch
 
-void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
+// The targets called last, by a hash of the address: g_table has a cache line, and often a page, for each function, and
+// the game makes thousands of virtual calls a frame. An entry is the target and the host function's distance from
+// x86_icall in one word, so a thread never sees half of one. Continuations are not entered, they take the long way.
+namespace {
+constexpr uint32_t kRecent = 4096;
+std::atomic<uint64_t> g_recent[kRecent];
+uint32_t g_until_check = 0;  // indirect calls until the next look at who waits; a torn count does no harm
+void IcallSlow(X86Context& ctx, uint8_t* base, uint32_t target);
+}  // namespace
+
+__attribute__((hot)) void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     ctx.last_icall = target;
-    kernel::gil::Preempt();  // FABLE: the console switched threads anywhere; here at indirect calls
+    // FABLE: the console switched threads anywhere; here at indirect calls. Every 32nd is soon enough: a few microseconds
+    if (kernel::gil::g_nwait.load(std::memory_order_relaxed) && (g_until_check++ & 31) == 0) kernel::gil::Preempt();
+    const uint64_t e = g_recent[(target ^ (target >> 12)) & (kRecent - 1)].load(std::memory_order_relaxed);
+    if (uint32_t(e) == target && target) {
+        auto* f = reinterpret_cast<X86Func*>(reinterpret_cast<intptr_t>(&x86_icall) + int32_t(e >> 32));
+        f(ctx, base);
+        return;
+    }
+    IcallSlow(ctx, base, target);
+}
+
+namespace {
+__attribute__((noinline)) void IcallSlow(X86Context& ctx, uint8_t* base, uint32_t target) {
     if (target >= g_lo && target < g_hi && g_continuation[target - g_lo]) throw X86Resume{target, ctx.esp};
     if (X86Func* f = dispatch::Find(target)) {
+        const intptr_t d = reinterpret_cast<intptr_t>(f) - reinterpret_cast<intptr_t>(&x86_icall);
+        if (d == int32_t(d))
+            g_recent[(target ^ (target >> 12)) & (kRecent - 1)].store(uint64_t(uint32_t(int32_t(d))) << 32 | target,
+                                                                      std::memory_order_relaxed);
         f(ctx, base);
         return;
     }
@@ -100,6 +126,7 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     LOGE("add 0x%X to [functions] in the image's config/*.toml and rebuild", target);
     x86_trap(ctx, ret, "indirect call to unknown code");
 }
+}  // namespace
 
 void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r) {
     ctx.esp = r.esp;

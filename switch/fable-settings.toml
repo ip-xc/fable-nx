@@ -46,6 +46,12 @@ state_tracking = true
 # Performance: the game copies each draw's vertices as it makes the draw and does not wait for the render thread.
 draw_copy = true
 
+# Performance: vertices that stay the same are copied once, not for every draw. false if a model shows an old shape.
+static_vertices = true
+
+# Performance: the GPU skips hidden pixels earlier. false if things flicker or are missing.
+zcull = true
+
 # Performance: constants equal to the previous draw's are reused instead of uploaded again.
 reuse_constants = true
 

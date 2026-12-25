@@ -22,7 +22,7 @@ graphics API), DirectSound and the controllers.
 | Loading a save, Oakvale | ✅ |
 | Pause menu, the game's own Options | ✅ |
 | **Switch Settings** in the title menu and the pause menu | ✅ (Display, Performance, Controls) |
-| Performance | On a Switch in handheld mode, in Oakvale: 30 fps at Native and at 2x with the 30 FPS setting, 32 to 35 fps with the 60 FPS setting. See [Measured on a Switch](#measured-on-a-switch) |
+| Performance | On a Switch in handheld mode, in Oakvale: a steady 30 fps with the 30 FPS setting, about 42 to 44 fps with the 60 FPS setting. See [Measured on a Switch](#measured-on-a-switch) |
 | Other regions, fights, the whole story | Not tested yet |
 | Xbox Live | ❌ (network is stubbed: link down) |
 | Tested on | A Switch in handheld mode (start, movies, loading, the first minutes in Oakvale) and the Eden emulator. Docked mode and long sessions are not tested yet |
@@ -86,23 +86,26 @@ Resolution, frame rate, GPU Boost and the options for vertices, constants, geome
 ### Measured on a Switch
 
 Handheld mode, CPU at 1785 MHz, GPU Boost on. The hero stands at the same spot in Oakvale, in front of the tavern, for
-about 30 seconds per row; the settings were changed in the pause menu in between. **Locked** is Framerate = 30 FPS,
+about 30 seconds per row (25.12.2026). **Locked** is Framerate = 30 FPS,
 **unlocked** is Framerate = 60 FPS: this place never reaches 60, so there the console simply runs as fast as it can.
 
 | Resolution | Framerate setting | Frame rate | 99 % of the frames within | GPU time a frame | Limited by |
 |---|---|---|---|---|---|
-| **Native** (640x480) | 30 FPS (locked) | 30 fps | 45 ms | 6.5 ms | the lock |
-| **Native** (640x480) | 60 FPS (unlocked) | 34 to 35 fps | 37 ms | 6.5 ms | the CPU |
-| **2x** (1280x960) | 30 FPS (locked) | 30 fps | 45 ms | 23.5 ms | the lock |
-| **2x** (1280x960) | 60 FPS (unlocked) | 32 to 33 fps | 40 ms | 23.5 ms | the CPU |
-| **2x**, GPU Boost off | 60 FPS (unlocked) | 27.5 fps | 38 ms | 34.5 ms | the GPU |
+| **Native** (640x480) | 30 FPS (locked) | 30 fps \* | not measured again | 6.5 ms \* | the lock |
+| **Native** (640x480) | 60 FPS (unlocked) | 43 to 44 fps (before: 34 to 35) | 31 ms | 6.3 ms | the CPU |
+| **2x** (1280x960) | 30 FPS (locked) | 30 fps | 34 ms (before: 45) | 21.5 ms | the lock |
+| **2x** (1280x960) | 60 FPS (unlocked) | 42 fps (before: 32 to 33) | 32 ms | 22.5 ms | GPU and CPU |
+| **2x**, GPU Boost off | 60 FPS (unlocked) | 27.5 fps \* | 38 ms \* | 34.5 ms \* | the GPU |
+
+\* Measured before the latest optimizations, not again since. "Before" is the state before them; what changed is in
+[GRAPHICSMODS.md](GRAPHICSMODS.md), sections 16 to 21.
 
 | Native, unlocked | 2x, unlocked |
 |---|---|
-| ![Oakvale at Native, 35 fps](images/oakvale-native.jpg) | ![Oakvale at 2x, 32 fps](images/oakvale-2x.jpg) |
+| ![Oakvale at Native, 44 fps](images/oakvale-native.jpg) | ![Oakvale at 2x, 42 fps](images/oakvale-2x.jpg) |
 
-- **60 fps** is reached in the menus. Quieter places are in between: 40 fps at 2x at the start of the lane into Oakvale.
-- At 30 FPS the average is exact, but single frames still alternate between about 28 and 45 ms.
+- **60 fps** is reached in the menus. Quieter places are in between: 48 fps at 2x at the start of the lane into Oakvale.
+- At 30 FPS the frames are evenly spaced: 99 % of them within 34 ms. Changing scenes can still cost a single long frame.
 - A place seen for the first time can stutter for a moment while its shaders are compiled; they are kept on the SD card.
 - Not measured: docked mode, other regions, fights.
 
@@ -230,7 +233,7 @@ the selected row. The values are saved in `fable-settings.toml`, never in the ga
 | Setting | Values (default) | What it does | Good to know |
 |---|---|---|---|
 | **Resolution** | Native, 2x (**2x**) | The size the game is drawn at, before it is scaled to the screen. **Native** is the Xbox's 640x480, **2x** is 1280x960 | The same docked and handheld. Pick Native if the GPU is too slow; the picture gets softer |
-| **Framerate** | 30 FPS, 60 FPS (**30 FPS**) | The highest frame rate: **30 FPS** as on the Xbox, or up to **60 FPS** | The game runs at the same speed with both. 60 is a limit, not a promise: busy places such as Oakvale reach 32 to 35 fps |
+| **Framerate** | 30 FPS, 60 FPS (**30 FPS**) | The highest frame rate: **30 FPS** as on the Xbox, or up to **60 FPS** | The game runs at the same speed with both. 60 is a limit, not a promise: busy places such as Oakvale reach 42 to 48 fps |
 | **GPU Boost** | OFF, ON (**ON**) | Runs the GPU at 460 MHz in handheld mode instead of the usual 307 MHz. See below | Uses more battery and gets warmer. No effect docked |
 | **Fast Vertex Copy** | OFF, ON (**ON**) | Copies each draw's vertices at once, so the game does not wait for the render thread | Part of the step from 6 to 30 fps in Oakvale. OFF is for finding errors |
 | **Reuse Constants** | OFF, ON (**ON**) | Shader constants equal to the previous draw's are not uploaded again | OFF if colours or positions look wrong |
@@ -242,7 +245,7 @@ the selected row. The values are saved in `fable-settings.toml`, never in the ga
 **What GPU Boost is:** in handheld mode the Switch normally runs its graphics chip at 307 MHz. 460 MHz is the highest
 handheld clock Nintendo itself lets games use, so this is not overclocking beyond the official rates. GPU Boost asks for
 that clock while the game runs; closing the game gives the console its own clock back. In Oakvale at 2x a frame takes the
-GPU 23.5 ms instead of 34.5 ms, which is 32 to 33 fps instead of 27.5. At Native the CPU is the limit, so you can turn it
+GPU 23.5 ms instead of 34.5 ms, which was 32 to 33 fps instead of 27.5 (measured before the latest optimizations). At Native the CPU is the limit, so you can turn it
 off there to save battery. Docked, the system's clock is higher already and stays as it is. With sys-clk or Horizon OC,
 turn it off so that the two do not work against each other.
 
@@ -266,6 +269,8 @@ Saving in the game writes the file anew: the values stay, comments are lost.
 | `fps_cap` | `30` | Frame rate limit, `0` for none | Framerate in the game (30 or 60). The game's speed stays the same |
 | `gpu_boost` | `true` | GPU Boost: 460 MHz in handheld mode | In the game. A `gpu_mhz` other than `0` goes before it |
 | `hw_compression` | `true` | Render targets in the GPU's compressed layout | `false` if surfaces show wrong blocks |
+| `zcull` | `true` | The GPU skips hidden pixels earlier | `false` if things flicker or are missing |
+| `static_vertices` | `true` | Vertices that do not change are copied once | `false` if a model shows an old shape |
 | `vsync` | `true` | No tearing | |
 | `xbox_720p` | `true` | Tells the game the TV is a 720p HDTV | |
 | `anisotropic_filtering` | `0` | `0` as the game asks; `2`, `4`, `8`, `16` sharpen slanted surfaces | Costs GPU time |

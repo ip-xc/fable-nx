@@ -101,6 +101,18 @@ std::string CodeGen::AddrExpr(const ZydisDecodedOperand& o, bool seg) const {
     return "(uint32_t)(" + e + ")";
 }
 
+// A register plus a small displacement stays apart, so the host folds the displacement into the load or store. Apart, the
+// sum does not wrap at 4 GB; it could only wrap into or out of the first or last 64 KB, where the guest has no memory.
+std::string CodeGen::EaExpr(const ZydisDecodedOperand& o) const {
+    uint32_t disp = o.mem.disp.has_displacement ? uint32_t(o.mem.disp.value) : 0;
+    bool reg = o.mem.base != ZYDIS_REGISTER_NONE || o.mem.index != ZYDIS_REGISTER_NONE;
+    if (!reg || !disp || (disp >= 0x10000 && disp < 0xFFFF0000u) || o.mem.segment == ZYDIS_REGISTER_FS) return AddrExpr(o);
+    ZydisDecodedOperand r = o;
+    r.mem.disp.has_displacement = false;
+    r.mem.disp.value = 0;
+    return "X86_EA(" + AddrExpr(r) + ", " + Hex(disp) + ")";
+}
+
 std::string CodeGen::Mem(unsigned bits, const std::string& ea) const {
     switch (bits) {
         case 8: return "X86_MEM8(" + ea + ")";
@@ -249,7 +261,7 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
                 an_.img.Read32(slot, ord);
                 Line(Fmt("\tX86_PUSH32(0x%Xu); x86_kernel(ctx, base, %u);", next, ord & 0x7FFFFFFF));
             } else {
-                std::string ea = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? AddrExpr(ops[0]) : "";
+                std::string ea = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? EaExpr(ops[0]) : "";
                 Line(Fmt("\t{ uint32_t t = %s; X86_PUSH32(0x%Xu); x86_icall(ctx, base, t); }", Read(ops[0], ea).c_str(), next));
             }
             pending_.valid = false;
@@ -263,7 +275,7 @@ void CodeGen::EmitInsn(uint32_t va, const ZydisDecodedInstruction& in, const Zyd
                 Line("\t" + Target(t));
             } else {
                 auto jt = an_.jump_tables.find(va);
-                std::string ea = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? AddrExpr(ops[0]) : "";
+                std::string ea = ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? EaExpr(ops[0]) : "";
                 if (jt != an_.jump_tables.end()) {
                     Line(Fmt("\tswitch (%s) {", Read(ops[0], ea).c_str()));
                     std::set<uint32_t> done;

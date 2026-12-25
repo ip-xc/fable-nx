@@ -38,6 +38,7 @@
 #include "dk_glsl.h"
 #include "framegen.h"
 #include "gpu/backend.h"
+#include "gpu/static_vertices.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
@@ -564,6 +565,7 @@ private:
     Compiler compiler_;
     uint32_t swap_w_ = 0, swap_h_ = 0;
     bool vsync_ = true;
+    uint32_t interval_ = 1;  // vsyncs a picture stays at least
 
     uint64_t work_ = 0;  // the work slot being recorded
     uint64_t completed_ = 0;
@@ -671,6 +673,10 @@ private:
     bool vsc_valid_ = false;  // pushed whole once
     uint64_t vsc_pushed_bytes_ = 0, vsc_pushes_ = 0;
     bool GeoLookup(const void* src, uint32_t bytes, DkGpuAddr& out);
+    bool GeoFind(const uint8_t* p, uint32_t bytes, DkGpuAddr& out);
+    // GPU copies of bytes in the store of static vertices, by place and size: the same place holds the same bytes
+    std::unordered_map<uint64_t, uint32_t> geo_static_;
+    uint32_t geo_static_epoch_ = 0;
 };
 
 // perf: a key from the length and eight 8 byte samples spread over the data (bytes >= 16); a match is then
@@ -700,7 +706,7 @@ bool DekoBackend::Init(uint32_t width, uint32_t height) {
     gpu::g_native_polygons = true;  // fans, quads and polygons drawn as they are, without a rebuilt triangle list
     gpu::g_packed_strides = true;   // 6 and 3 byte vertices read as they are, not converted on the CPU
     framegen_.Find((app::ExeDir() / "lsfg").string());
-    device_.Create(false, framegen_.found() ? FrameGen::kScratchPerWarp : 0);  // ZCULL off until checked (NFSMW-NX's item 6)
+    device_.Create(host::Zcull(), framegen_.found() ? FrameGen::kScratchPerWarp : 0);
     framegen_.Init(device_, [this](std::string glsl) {
         return compiler_.Compile(uam::Stage::Compute, std::move(glsl), "a frame generation shader", true);
     });
@@ -916,6 +922,23 @@ uint32_t DekoBackend::SamplerSlot(const DkSampler& s) {
 bool DekoBackend::GeoLookup(const void* src, uint32_t bytes, DkGpuAddr& out) {
     if (!geo_cpu_ || !src || bytes < kGeoMin || bytes > geo_size_ / 16) return false;
     const uint8_t* p = static_cast<const uint8_t*>(src);
+    const gpu::StaticStore& st = gpu::g_static_store;
+    if (p < st.begin || p >= st.end) return GeoFind(p, bytes, out);
+    // static vertices: known by where they are, no byte compared
+    if (geo_static_epoch_ != st.epoch) geo_static_.clear(), geo_static_epoch_ = st.epoch;
+    const uint64_t key = uint64_t(p - st.begin) << 32 | bytes;
+    if (auto it = geo_static_.find(key); it != geo_static_.end()) {
+        out = geo_gpu_ + it->second;
+        geo_hits_++;
+        geo_hit_bytes_ += bytes;
+        return true;
+    }
+    if (!GeoFind(p, bytes, out)) return false;
+    geo_static_[key] = uint32_t(out - geo_gpu_);
+    return true;
+}
+
+bool DekoBackend::GeoFind(const uint8_t* p, uint32_t bytes, DkGpuAddr& out) {
     uint64_t key = GeoKey(p, bytes);
     if (auto it = geo_.find(key); it != geo_.end()) {
         if (it->second.bytes == bytes && std::memcmp(geo_shadow_.data() + it->second.off, p, bytes) == 0) {
@@ -941,6 +964,7 @@ bool DekoBackend::GeoLookup(const void* src, uint32_t bytes, DkGpuAddr& out) {
         // full: the draws recorded so far may read any of it, so the GPU finishes them before it is written again
         Submit(true);
         geo_.clear();
+        geo_static_.clear();
         geo_seen_.clear();
         geo_resets_++;
         if (geo_resets_ <= 8) LOGR("deko3d: geometry cache full (%u MB), starting over", kGeoMb);
@@ -2266,9 +2290,15 @@ void DekoBackend::EnsureSwapchain() {
     int w, h;
     host::WindowPixels(w, h);
     bool vsync = app::Get().vsync || framegen_.running();  // generated pictures only make sense a vsync apart
-    if (swapchain_.created() && uint32_t(w) == swap_w_ && uint32_t(h) == swap_h_ && vsync == vsync_) return;
+    // at 30 fps every picture stays two vsyncs: with one, a late picture is followed by one shown for 17 ms only
+    const uint32_t interval = !vsync ? 0 : app::Get().fps_cap == 30 && !framegen_.running() ? 2 : 1;
+    if (swapchain_.created() && uint32_t(w) == swap_w_ && uint32_t(h) == swap_h_ && vsync == vsync_) {
+        if (interval != interval_) swapchain_.SetInterval(interval), interval_ = interval;
+        return;
+    }
     if (core_.WorkOpen()) Submit(true);
-    swapchain_.Create(device_, uint32_t(w), uint32_t(h), vsync ? 1 : 0);
+    swapchain_.Create(device_, uint32_t(w), uint32_t(h), interval);
+    interval_ = interval;
     swap_w_ = uint32_t(w);
     swap_h_ = uint32_t(h);
     vsync_ = vsync;
@@ -2665,9 +2695,9 @@ void DekoBackend::LogPerf() {
          stage_memo_hits_ + stage_memo_misses_ ? 100.0 * double(stage_memo_hits_) / double(stage_memo_hits_ + stage_memo_misses_) : 0.0,
          core_.config().upload_cached ? "cached" : "uncached");
     stage_memo_hits_ = stage_memo_misses_ = 0;
-    LOGR("perf: textures a frame: %.0f KB checked, %.1f uploaded (%.0f KB); vertices copied by the title thread %.0f KB",
+    LOGR("perf: textures a frame: %.0f KB checked, %.1f uploaded (%.0f KB); vertices copied by the title thread %.0f KB, %.0f KB unchanged",
          double(sig_bytes_) / 1024 / n, double(tex_uploads_) / n, double(tex_upload_bytes_) / 1024 / n,
-         double(gpu::g_perf_copied_bytes.exchange(0)) / 1024 / n);
+         double(gpu::g_perf_copied_bytes.exchange(0)) / 1024 / n, double(gpu::g_perf_static_bytes.exchange(0)) / 1024 / n);
     sig_bytes_ = tex_uploads_ = tex_upload_bytes_ = 0;
     barriers_full_ = barriers_frag_ = 0;
     auto per = [&](std::atomic<uint64_t>& a) { return double(a.exchange(0)) / n; };

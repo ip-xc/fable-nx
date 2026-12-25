@@ -169,15 +169,21 @@ uint32_t NewSurface(uint32_t w, uint32_t h, uint32_t fmt, uint32_t bpp) {
 
 void SyncDeferred() {
     // deferred states live in the title's memory, the inline SetRenderState and SetTextureStageState write them
-    for (uint32_t i = gpu::kRsDeferredFirst; i < gpu::kRsComplexFirst; i++) {
-        uint32_t v = R32(kRenderState + i * 4);
-        if (v != g_state.rs[i]) TOUCH(g_state.rs[i]), g_state.rs[i] = v;
+    // compared as blocks first: on most draws nothing changed
+    constexpr uint32_t kFirst = gpu::kRsDeferredFirst, kEnd = gpu::kRsComplexFirst;
+    if (std::memcmp(&g_state.rs[kFirst], HostPtr(kRenderState + kFirst * 4), (kEnd - kFirst) * 4)) {
+        for (uint32_t i = kFirst; i < kEnd; i++) {
+            uint32_t v = R32(kRenderState + i * 4);
+            if (v != g_state.rs[i]) TOUCH(g_state.rs[i]), g_state.rs[i] = v;
+        }
     }
-    for (int s = 0; s < 4; s++)
+    for (int s = 0; s < 4; s++) {
+        if (!std::memcmp(&g_state.tss[s][0], HostPtr(kTextureState + s * kStageStates * 4), gpu::kTssBumpEnvMat00 * 4)) continue;
         for (uint32_t i = 0; i < gpu::kTssBumpEnvMat00; i++) {
             uint32_t v = R32(kTextureState + (s * kStageStates + i) * 4);
             if (v != g_state.tss[s][i]) TOUCH(g_state.tss[s][i]), g_state.tss[s][i] = v;
         }
+    }
 }
 
 float ZScale(const gpu::Surface& zs) {
@@ -597,6 +603,12 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
         }
         app::FinishHandover();
     }
+    {
+        // the frame rate limit waits here, before the picture is handed over: pictures then leave evenly, however long
+        // the title took for each. The other guest threads run meanwhile
+        kernel::GilRelease others;
+        app::Pace();
+    }
     std::unique_lock<std::recursive_mutex> lock(g_lock);
     g_presents++;
     // the kept display is shown until the title presents its own
@@ -642,7 +654,6 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     {
         kernel::GilRelease others;
         if (backend) backend->WaitFrame();
-        app::Pace();
     }
     return n;
 }
@@ -1235,7 +1246,8 @@ std::vector<uint32_t> g_im_inline;      // NV097_INLINE_ARRAY words across packe
 
 // visibility tests: depth passing pixels are counted while enabled, a report gets the count since the clear,
 // at a physical address in the first 16 MB
-void ApplyVisibilityMethod(uint32_t m, uint32_t v) {
+inline void ApplyVisibilityMethod(uint32_t m, uint32_t v) {
+    if (m < gpu::kMClearReport || m > gpu::kMGetReport) return;  // nearly every method
     constexpr uint32_t kReportAddressMask = 0xFFFFFF;
     if (m == gpu::kMCountEnable) gpu::TouchSimple(g_state, gpu::kMCountEnable >> 2), g_state.simple[gpu::kMCountEnable >> 2] = v;
     if (!g_backend) return;
@@ -1266,6 +1278,19 @@ bool ApplyConstantMethod(uint32_t m, uint32_t v) {
         g_vsc_comp = 0;
         g_vsc_slot++;
     }
+    return true;
+}
+
+// A packet of n values from the guest address p, all of them for the constants: taken in one go. False when it is not one.
+bool ApplyConstantPacket(uint32_t head, uint32_t method, uint32_t n, uint32_t p) {
+    constexpr uint32_t kConstant = 0x0B80, kConstantEnd = 0x0C00;
+    if (!n || (head & 0x40000000) || method < kConstant || method + n * 4 > kConstantEnd) return false;
+    const uint32_t at = g_vsc_slot * 4 + g_vsc_comp;
+    if (g_vsc_slot >= 192 || at + n > 192 * 4) return false;
+    gpu::TouchVsc(g_state, g_vsc_slot, (g_vsc_comp + n + 3) / 4);
+    std::memcpy(g_state.vsc[0].data() + at, HostPtr(p), n * 4);
+    g_vsc_slot = (at + n) / 4;
+    g_vsc_comp = (at + n) % 4;
     return true;
 }
 
@@ -1328,6 +1353,10 @@ void Walk(uint32_t end) {
         uint32_t head = R32(p), method = head & 0x1FFC, n = (head >> 18) & 0x7FF;
         p += 4;
         if ((head & 0xA0030003) || n * 4 > end - p) break;  // anything but a method header
+        if (ApplyConstantPacket(head, method, n, p)) {
+            p += n * 4;
+            continue;
+        }
         for (uint32_t i = 0; i < n; i++, p += 4) {
             uint32_t m = head & 0x40000000 ? method : method + i * 4, v = R32(p);
             float f, *a = g_im_attr;
@@ -1546,6 +1575,10 @@ HLE_STDCALL(D3DDevice_RunPushBuffer, 2) {
         p += 4;
         if ((head & 0xA0030003) || n * 4 > data + size - p) break;
         if (method == 0x100) {  // NOP: reserved space
+            p += n * 4;
+            continue;
+        }
+        if (ApplyConstantPacket(head, method, n, p)) {
             p += n * 4;
             continue;
         }

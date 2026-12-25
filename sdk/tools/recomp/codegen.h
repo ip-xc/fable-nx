@@ -27,6 +27,7 @@ private:
     std::string RegRead(ZydisRegister r) const;
     std::string RegWrite(ZydisRegister r, const std::string& v) const;
     std::string AddrExpr(const ZydisDecodedOperand& o, bool with_segment = true) const;
+    std::string EaExpr(const ZydisDecodedOperand& o) const;  // the address of an access, X86_EA where it can be
     std::string Read(const ZydisDecodedOperand& o, const std::string& ea) const;
     std::string Write(const ZydisDecodedOperand& o, const std::string& ea, const std::string& v) const;
     std::string Mem(unsigned bits, const std::string& ea) const;

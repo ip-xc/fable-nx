@@ -20,9 +20,11 @@
 #include <bit>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -31,6 +33,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/static_vertices.h"
 #include "gpu/vertex.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -63,29 +66,42 @@ struct Cmd {
 struct DrawCopies {
     std::array<StreamSpan, 16> spans;
     std::array<uint32_t, 16> at;
+    uint32_t fixed = 0, epoch = 0;  // bit per stream: at is in the store of static vertices, as of this epoch
 };
 
-// grows without zeroing: every byte added is written at once
-template <class T>
-struct NoInit : std::allocator<T> {
-    template <class U>
-    struct rebind {
-        using other = NoInit<U>;
-    };
-    template <class U>
-    void construct(U* p) noexcept {
-        ::new (static_cast<void*>(p)) U;
+// A batch's bytes: grows without zeroing (every byte added is written at once) and without a loop over them, which
+// std::vector keeps even for an allocator that does nothing
+class Bytes {
+public:
+    Bytes() = default;
+    Bytes(const Bytes&) = delete;
+    Bytes& operator=(const Bytes&) = delete;
+    ~Bytes() { std::free(data_); }
+    uint8_t* data() { return data_; }
+    const uint8_t* data() const { return data_; }
+    size_t size() const { return size_; }
+    void clear() { size_ = 0; }
+    void resize(size_t n) {
+        if (n > room_) Grow(n);
+        size_ = n;
     }
-    template <class U, class... A>
-    void construct(U* p, A&&... a) {
-        ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
+
+private:
+    __attribute__((noinline)) void Grow(size_t n) {
+        size_t room = std::max<size_t>(n + n / 2, 1u << 20);
+        void* p = std::realloc(data_, room);
+        if (!p) throw std::bad_alloc();
+        data_ = static_cast<uint8_t*>(p);
+        room_ = room;
     }
+    uint8_t* data_ = nullptr;
+    size_t size_ = 0, room_ = 0;
 };
 
 struct Batch {
     uint64_t id = 0;
     std::vector<Cmd> cmds;
-    std::vector<uint8_t, NoInit<uint8_t>> bytes;
+    Bytes bytes;
     std::vector<DrawCopies> copies;  // Op::Draw with size != 0 uses copies[size - 1]
     std::vector<std::shared_ptr<VertexShader>> vs;
     std::vector<std::shared_ptr<PixelShader>> ps;
@@ -352,8 +368,24 @@ private:
                 !mem::IsCommitted(sp.from + sp.bytes - 1))
                 return false;
         }
-        for (size_t i = 0; i < 16; i++)
-            dc.at[i] = dc.spans[i].bytes ? Put(kernel::HostPtr(dc.spans[i].from), dc.spans[i].bytes) : 0;
+        const bool find = g_static_vertices.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < 16; i++) {
+            const StreamSpan& sp = dc.spans[i];
+            dc.at[i] = 0;
+            if (!sp.bytes) continue;
+            const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(sp.from));
+            uint32_t off, epoch;
+            if (find && sp.bytes >= StaticVertices::kMinBytes && static_.Find(sp.from, sp.bytes, p, off, epoch) &&
+                (!dc.fixed || epoch == dc.epoch)) {
+                dc.at[i] = off;
+                dc.epoch = epoch;
+                dc.fixed |= 1u << i;
+                total -= sp.bytes;
+                g_perf_static_bytes += sp.bytes;
+            } else {
+                dc.at[i] = Put(p, sp.bytes);
+            }
+        }
         cur_->copies.push_back(dc);
         c.size = uint32_t(cur_->copies.size());
         g_perf_copied++;
@@ -398,11 +430,14 @@ private:
         // vertex buffer, index buffer and palette headers are 12 bytes: reading 20 can run off the end of the heap
         const uint32_t type = kernel::R32(header) & 0x70000;  // 0 vertex, 0x10000 index, 0x30000 palette
         uint8_t now[kHeaderBytes] = {};
-        std::memcpy(now, kernel::HostPtr(header), type < 0x20000 || type == 0x30000 ? 12 : kHeaderBytes);
+        static_assert(kHeaderBytes == 20);
+        const uint8_t* from = static_cast<const uint8_t*>(kernel::HostPtr(header));
+        std::memcpy(now, from, 12);  // fixed sizes: no library call for a few bytes
+        if (type >= 0x20000 && type != 0x30000) std::memcpy(now + 12, from + 12, 8);
         Recent<HeaderCopy>& r = recent_headers_[RecentSlot(header)];
         HeaderCopy& c = r.key == header ? *r.value : headers_[header];
         r = {header, &c};
-        if (c.made && !std::memcmp(c.bytes, now, kHeaderBytes) && ring_pos_ - c.made < kHeaderRing / 2) return c.at;
+        if (c.made && Same(c.bytes, now, 16) && !std::memcmp(c.bytes + 16, now + 16, 4) && ring_pos_ - c.made < kHeaderRing / 2) return c.at;
         c.at = Scratch(now, kHeaderBytes);
         c.made = ring_pos_;
         std::memcpy(c.bytes, now, kHeaderBytes);
@@ -434,6 +469,11 @@ private:
             for (size_t w = 0; w < std::size(g_state_dirty); w++)
                 for (uint64_t bits = g_state_dirty[w]; bits; bits &= bits - 1) {
                     size_t b0 = (w * 64 + size_t(std::countr_zero(bits))) * 64, b1 = b0 + 64;
+                    // most written blocks are shader constants, whole blocks inside one range
+                    if (b0 >= kVscBegin && b1 <= kVscEnd) {
+                        Delta(sent + b0, now + b0, 64);
+                        continue;
+                    }
                     for (const Range& r : ranges_) {
                         size_t lo = std::max(b0, r.off), hi = std::min(b1, r.off + r.len);
                         if (lo < hi) Delta(sent + lo, now + lo, hi - lo);
@@ -600,8 +640,19 @@ private:
                     // the vertices as they were when the draw was made
                     const DrawCopies& dc = b.copies[c.size - 1];
                     std::array<StreamCopy, 16> copies;
-                    for (size_t i = 0; i < 16; i++)
-                        copies[i] = {dc.spans[i], dc.spans[i].bytes ? b.bytes.data() + dc.at[i] : nullptr};
+                    const bool learn = g_static_vertices.load(std::memory_order_relaxed);
+                    for (size_t i = 0; i < 16; i++) {
+                        const StreamSpan& sp = dc.spans[i];
+                        const uint8_t* p = nullptr;
+                        if (sp.bytes && (dc.fixed >> i & 1)) {
+                            p = static_.Use(sp.from, sp.bytes, dc.at[i], dc.epoch,
+                                            static_cast<const uint8_t*>(kernel::HostPtr(sp.from)));
+                        } else if (sp.bytes) {
+                            p = b.bytes.data() + dc.at[i];
+                            if (learn) static_.Learn(sp.from, sp.bytes, p);
+                        }
+                        copies[i] = {sp, p};
+                    }
                     UseStreamCopies(&copies);
                     inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr);
                     UseStreamCopies(nullptr);
@@ -611,7 +662,10 @@ private:
                 break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c); break;
-            case Op::Present: inner_->Present(c.s1); break;
+            case Op::Present:
+                static_.NextFrame();
+                inner_->Present(c.s1);
+                break;
             case Op::Sync: inner_->Sync(c.a, 0); break;
             case Op::RecordLate: inner_->RecordLate(c.a); break;
             case Op::Flush: inner_->Flush(); break;
@@ -623,6 +677,7 @@ private:
 
     std::unique_ptr<Backend> inner_;
     std::vector<Range> ranges_;
+    StaticVertices static_;  // the title thread asks, the render thread fills
 
     // the title's thread
     struct HeaderCopy {

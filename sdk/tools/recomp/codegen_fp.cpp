@@ -38,7 +38,7 @@ bool CodeGen::EmitX87(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     int mi = -1;
     for (int i = 0; i < vis; i++)
         if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY) mi = i;
-    std::string open = mi >= 0 ? "\t{ uint32_t ea = " + AddrExpr(ops[mi]) + "; " : "\t{ ";
+    std::string open = mi >= 0 ? "\t{ auto ea = " + EaExpr(ops[mi]) + "; " : "\t{ ";
     auto emit = [&](const std::string& s) { Line(open + s + " }"); };
     // value of a floating memory operand
     auto fmem = [&](const ZydisDecodedOperand& o) -> std::string {
@@ -239,7 +239,7 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     int mi = -1;
     for (int i = 0; i < in.operand_count_visible; i++)
         if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY) mi = i;
-    std::string open = mi >= 0 ? "\t{ uint32_t ea = " + AddrExpr(ops[mi]) + "; " : "\t{ ";
+    std::string open = mi >= 0 ? "\t{ auto ea = " + EaExpr(ops[mi]) + "; " : "\t{ ";
     auto emit = [&](const std::string& s) { Line(open + s + " }"); };
     int d = XmmIndex(ops[0]);
     int s = in.operand_count_visible > 1 ? XmmIndex(ops[1]) : -1;
@@ -377,7 +377,7 @@ bool CodeGen::EmitMmx(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     int mi = -1;
     for (int i = 0; i < in.operand_count_visible; i++)
         if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY) mi = i;
-    std::string open = mi >= 0 ? "\t{ uint32_t ea = " + AddrExpr(ops[mi]) + "; " : "\t{ ";
+    std::string open = mi >= 0 ? "\t{ auto ea = " + EaExpr(ops[mi]) + "; " : "\t{ ";
     auto emit = [&](const std::string& s) { Line(open + s + " }"); };
     int d = MmIndex(ops[0]);
     int s = in.operand_count_visible > 1 ? MmIndex(ops[1]) : -1;

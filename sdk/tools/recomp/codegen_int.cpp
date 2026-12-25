@@ -57,7 +57,7 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
     int mi;
     bool mem = FindMem(in, ops, mi);
     std::string ea = mem ? "ea" : "";
-    std::string open = mem ? "\t{ uint32_t ea = " + AddrExpr(ops[mi]) + "; " : "\t{ ";
+    std::string open = mem ? "\t{ auto ea = " + EaExpr(ops[mi]) + "; " : "\t{ ";
     bool lock = (in.attributes & ZYDIS_ATTRIB_HAS_LOCK) && mem && mi == 0;
     unsigned W = ops[0].size == 8 || ops[0].size == 16 ? ops[0].size : 32;
     std::string T = CType(W), S = CType(W, true);
@@ -428,7 +428,7 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
                 return true;
             }
             if (mem)
-                Line(F("\t{ uint32_t v = X86_MEM32(ctx.esp); ctx.esp += 4; uint32_t ea = %s; %s }", AddrExpr(ops[0]).c_str(),
+                Line(F("\t{ uint32_t v = X86_MEM32(ctx.esp); ctx.esp += 4; auto ea = %s; %s }", EaExpr(ops[0]).c_str(),
                        Write(ops[0], "ea", "v").c_str()));
             else if (ops[0].size == 16)
                 Line(F("\t{ uint16_t v = X86_MEM16(ctx.esp); ctx.esp += 2; %s }", RegWrite(ops[0].reg.value, "v").c_str()));

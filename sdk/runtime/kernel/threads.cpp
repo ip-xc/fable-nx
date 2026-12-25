@@ -340,7 +340,9 @@ struct Waiter {
 };
 std::set<Waiter> g_waiting;        // the threads waiting for it: the highest priority first, then who came first
 uint64_t g_number = 0;
+}  // namespace
 std::atomic<int> g_nwait{0};
+namespace {
 std::atomic<int> g_top{0};         // the highest waiting priority, read without the lock
 std::atomic<int64_t> g_top_since{0};  // since when the first of those waits, ns
 std::atomic<int64_t> g_since{0};   // when the owner took it, ns

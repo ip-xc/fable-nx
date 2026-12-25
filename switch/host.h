@@ -46,6 +46,7 @@ bool GpuBoost();
 uint32_t ClockNow(const char* name);  // MHz, 0 unknown
 void SetClockWanted(const char* name, uint32_t mhz);
 bool HwCompression();
+bool Zcull();
 uint32_t ClockWanted(const char* name);
 void ApplyClocks();    // at start and after each docked/handheld change
 void RestoreClocks();  // the system's clocks back

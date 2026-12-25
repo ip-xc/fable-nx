@@ -88,6 +88,9 @@ inline bool g_vsc_push = false;
 // Windows. The Switch reads draw_copy from its settings; elsewhere MVP05_DRAW_COPY=1 turns it on.
 inline std::atomic<bool> g_draw_copy{false};
 inline std::atomic<uint64_t> g_perf_copied{0}, g_perf_copied_bytes{0};
+// with draw_copy: vertices that stayed the same for a while are not copied again (static_vertices.h)
+inline std::atomic<bool> g_static_vertices{false};
+inline std::atomic<uint64_t> g_perf_static_bytes{0};
 
 // MVP05 (performance): a draw whose constants equal the previous draw's in the same upload ring reuses that upload
 inline std::atomic<bool> g_reuse_constants{false};

@@ -22,6 +22,17 @@ costs time on both.
 | 2x | 60 | 31.8 to 33.3 | 28 / 40 ms | 23.5 ms | 20 ms | 6.6 ms |
 | 2x, GPU Boost off | 60 | 27.4 to 27.5 | 36 / 38 ms | 34.5 ms | 36 ms (waits for the GPU) | 6.3 ms |
 
+The table above is the state before sections 16 to 21. After them, same places, same settings:
+
+| Resolution | Limit | Place | fps before | fps after | Frame times after (median / 99 %) | GPU |
+|---|---|---|---|---|---|---|
+| 2x | 60 | green hint (1,318 draws) | 39.1 | 48.2 | 20.7 / 22 ms | 16.8 ms |
+| 2x | 60 | tavern (about 1,190 draws) | 31.7 to 32.2 | 41.8 to 42.1 | 21.6 / 32 ms | 22.5 ms |
+| 2x | 30 | tavern (about 1,190 draws) | 30.0 | 30.0 | 33.3 / 33.9 ms (99 % before: 45 ms) | 21.5 ms |
+| Native | 60 | tavern (about 1,200 draws) | 34.4 to 35.2 | 43.2 to 43.7 | 20.9 / 31 ms | 6.3 ms |
+
+At 2x the GPU is now the limit in places such as the tavern (22.5 ms a frame allow about 44 fps).
+
 Before sections 9 to 13: 30 fps at Native (GPU 12.5 ms) and 19.5 to 19.8 fps at 2x (GPU 49 ms). Without a lock the title
 thread is the limit now (about 29 ms a frame, spread over thousands of small game functions).
 
@@ -164,17 +175,68 @@ Measured on a console: handheld, 2x, GPU Boost on, 1280x720, performance mode, f
 - The pause of about 12 s when a game loads is the same with it off (12.8 s) and on (11.8 s).
 - Fast camera turns can look slightly smeared. **Not measured:** docked mode, long sessions.
 
+Sections 16 to 21 were measured one after another (2x, limit 60). Single runs, so a difference of 1 fps means nothing.
+
+| Build | Green hint | Tavern |
+|---|---|---|
+| before | 39.1 | about 32 |
+| 16 | - | about 35.5 |
+| 16, 17 | 42.3 | - |
+| 16 to 18 | 43.8 | 38.7 |
+| 16 to 20 | 48.2 | 42.0 |
+
+## 16. Calls (title thread)
+- `X86_WEAK_FUNC` (`cpu/x86_ops.h`) made a small function that jumped to the real one, for every call in the game. It is now a
+  weak alias: no jump, and still replaceable by a hook.
+- `x86_icall` (`cpu/dispatch.cpp`) looked every target up in a table of about 80 MB. The last 4,096 targets are now kept in a
+  small one. A waiting thread is checked for only when there is one.
+
+## 17. Guest memory (title thread)
+- Nearly every memory access is "register plus small displacement". The generated code now keeps the two apart (`X86_EA`,
+  `CodeGen::EaExpr`), so the compiler can put them into one ARM instruction. Machine code of a sample file: 4.5 % smaller.
+  **Assumption:** such a sum never wraps around 4 GB; the guest has no memory there.
+- The guest space and the blocks behind it start at multiples of 2 MB (`kernel/memory.cpp`), so that the kernel can use 2 MB
+  pages. Whether it does was not checked separately.
+
+## 18. Recording a draw (title thread)
+- Shader constants in the push buffer are taken a packet at a time, not a value at a time (`ApplyConstantPacket`).
+- Deferred render states are compared as one block (`SyncDeferred`), resource headers with fixed sizes.
+- The batch's byte buffer no longer runs a loop over the bytes it adds.
+
+## 19. Static vertices (title and render thread)
+**Problem:** the title thread copied the vertices of every draw, about 4 MB a frame, because the game may reuse the memory.
+
+**Change** (`gpu/static_vertices.h`): a span whose bytes stayed the same for 30 frames goes to a store of 48 MB. From then on the
+title thread only compares two samples of it with the store and records its number.
+- The render thread compares every byte of such a span every 4th frame. If one differs, the span is copied again as before.
+- **Known limit:** a change that leaves both samples as they were can show a few frames late, once per span.
+- The geometry cache knows these spans by their place and does not compare them again.
+- **Result:** 76 KB copied a frame in a quiet scene, recording 6.7 to 5.2 ms.
+- **Off:** `static_vertices = false`.
+
+## 20. ZCULL (GPU)
+The GPU drops hidden blocks of pixels before it rasterizes them. GPU time at 2x: 17.45 to 16.8 ms (hint), 23.5 to 22.5 ms
+(tavern). No wrong pictures seen in Oakvale; other places are not checked. **Off:** `zcull = false`.
+
+## 21. Even frame times at 30 FPS
+**Problem:** the frame rate limit waited after a picture had been handed over. How long the title took for the next one then
+showed as uneven pictures: 30.0 fps on average, single frames between about 28 and 45 ms.
+
+**Change:** `D3DDevice_Swap` waits before it hands the picture over (`app::Pace`). With the 30 FPS setting (and no frame
+generation) every picture also stays on screen for two vsyncs (`EnsureSwapchain` in `switch/deko.cpp`); that alone did not
+change the measured times.
+
+**Result** (2x, tavern): median 33.3 ms, 99 % within 33.9 ms (before: 43 to 45 ms). The title thread has 9.5 ms a frame to spare.
+**Not measured:** frame generation with this change.
+
 ---
 
 ## Options in `fable-settings.toml`
-`fps_cap`, `frame_generation`, `gpu_boost`, `hw_compression`, `geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_scale`, `texture_check_frames`, `state_tracking`,
+`fps_cap`, `frame_generation`, `gpu_boost`, `hw_compression`, `zcull`, `static_vertices`, `geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_scale`, `texture_check_frames`, `state_tracking`,
 `draw_copy`, `reuse_constants`, `render_spin_us`, `anisotropic_filtering`. See the comments in the file.
 
 ## Known limits and next steps
 - **Candidates (not done):**
   - pre-record static state as command lists
   - fewer texture content checks for textures that are only sampled
-  - fewer copies of vertices that did not change (6.5 % of the title thread)
-  - evenly spaced frames with the 30 FPS lock (they alternate between about 28 and 45 ms)
-  - ZCULL (off, not tested)
 - **Not measured:** docked mode, other regions, fights.
