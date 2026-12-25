@@ -29,6 +29,8 @@ The table above is the state before sections 16 to 21. After them, same places, 
 | 2x | 60 | green hint (1,318 draws) | 39.1 | 48.2 | 20.7 / 22 ms | 16.8 ms |
 | 2x | 60 | tavern (about 1,190 draws) | 31.7 to 32.2 | 41.8 to 42.1 | 21.6 / 32 ms | 22.5 ms |
 | 2x | 30 | tavern (about 1,190 draws) | 30.0 | 30.0 | 33.3 / 33.9 ms (99 % before: 45 ms) | 21.5 ms |
+| 2x, GPU Boost off | 60 | tavern (about 1,170 draws) | 27.4 to 27.5 | 28.8 | 34.6 / 35.5 ms | 32.8 ms |
+| Native | 30 | tavern (about 1,120 draws) | 30.0 | 30.0 | 33.4 / 33.8 ms (99 % before: 45 ms) | 7.0 ms |
 | Native | 60 | tavern (about 1,200 draws) | 34.4 to 35.2 | 43.2 to 43.7 | 20.9 / 31 ms | 6.3 ms |
 
 At 2x the GPU is now the limit in places such as the tavern (22.5 ms a frame allow about 44 fps).

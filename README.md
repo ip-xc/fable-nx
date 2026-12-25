@@ -86,23 +86,24 @@ Resolution, frame rate, GPU Boost and the options for vertices, constants, geome
 ### Measured on a Switch
 
 Handheld mode, CPU at 1785 MHz, GPU Boost on. The hero stands at the same spot in Oakvale, in front of the tavern, for
-about 30 seconds per row (25.12.2026). **Locked** is Framerate = 30 FPS,
-**unlocked** is Framerate = 60 FPS: this place never reaches 60, so there the console simply runs as fast as it can.
+about 30 seconds per row (25. and 26.12.2026). **Locked** is Framerate = 30 FPS, **unlocked** is Framerate = 60 FPS: this place never reaches 60, so there the console simply runs as fast as it can.
 
 | Resolution | Framerate setting | Frame rate | 99 % of the frames within | GPU time a frame | Limited by |
 |---|---|---|---|---|---|
-| **Native** (640x480) | 30 FPS (locked) | 30 fps \* | not measured again | 6.5 ms \* | the lock |
-| **Native** (640x480) | 60 FPS (unlocked) | 43 to 44 fps (before: 34 to 35) | 31 ms | 6.3 ms | the CPU |
-| **2x** (1280x960) | 30 FPS (locked) | 30 fps | 34 ms (before: 45) | 21.5 ms | the lock |
-| **2x** (1280x960) | 60 FPS (unlocked) | 42 fps (before: 32 to 33) | 32 ms | 22.5 ms | GPU and CPU |
-| **2x**, GPU Boost off | 60 FPS (unlocked) | 27.5 fps \* | 38 ms \* | 34.5 ms \* | the GPU |
-
-\* Measured before the latest optimizations, not again since. "Before" is the state before them; what changed is in
-[GRAPHICSMODS.md](GRAPHICSMODS.md), sections 16 to 21.
+| **Native** (640x480) | 30 FPS (locked) | 30 fps | 34 ms | 7.0 ms | the lock |
+| **Native** (640x480) | 60 FPS (unlocked) | 43 to 44 fps | 31 ms | 6.3 ms | the CPU |
+| **2x** (1280x960) | 30 FPS (locked) | 30 fps | 34 ms | 21.5 ms | the lock |
+| **2x** (1280x960) | 60 FPS (unlocked) | 42 fps | 32 ms | 22.5 ms | GPU and CPU |
+| **2x**, GPU Boost off | 60 FPS (unlocked) | 29 fps | 36 ms | 32.8 ms | the GPU |
 
 | Native, unlocked | 2x, unlocked |
 |---|---|
 | ![Oakvale at Native, 44 fps](images/oakvale-native.jpg) | ![Oakvale at 2x, 42 fps](images/oakvale-2x.jpg) |
+
+With **Frame Generation** (optional, needs your own `Lossless.dll`) at 2x: the game runs at 30 fps, 60 pictures a second
+are shown.
+
+![Oakvale at 2x with Frame Generation, 60 pictures a second from 30 fps](images/oakvale-frame-generation.jpg)
 
 - **60 fps** is reached in the menus. Quieter places are in between: 48 fps at 2x at the start of the lane into Oakvale.
 - At 30 FPS the frames are evenly spaced: 99 % of them within 34 ms. Changing scenes can still cost a single long frame.
@@ -221,6 +222,12 @@ value. As on the game's own pages, **A** (Accept Changes) keeps what you changed
 the selected row. The values are saved in `fable-settings.toml`, never in the game's own profile or saves. Rows marked
 `*` apply after a restart, all others immediately.
 
+| Title menu | Display |
+|---|---|
+| ![Title menu with the Switch Settings entry](images/menu-title.jpg) | ![Display page: Aspect Ratio and Frame Generation](images/settings-display.jpg) |
+| **Performance** | **Controls** |
+| ![Performance page: resolution, framerate, GPU Boost and the speed options](images/settings-performance.jpg) | ![Controls page: button layout](images/settings-controls.jpg) |
+
 #### Display
 
 | Setting | Values (default) | What it does | Good to know |
@@ -245,7 +252,7 @@ the selected row. The values are saved in `fable-settings.toml`, never in the ga
 **What GPU Boost is:** in handheld mode the Switch normally runs its graphics chip at 307 MHz. 460 MHz is the highest
 handheld clock Nintendo itself lets games use, so this is not overclocking beyond the official rates. GPU Boost asks for
 that clock while the game runs; closing the game gives the console its own clock back. In Oakvale at 2x a frame takes the
-GPU 23.5 ms instead of 34.5 ms, which was 32 to 33 fps instead of 27.5 (measured before the latest optimizations). At Native the CPU is the limit, so you can turn it
+GPU 22.5 ms instead of 32.8 ms, which is 42 fps instead of 29. At Native the CPU is the limit, so you can turn it
 off there to save battery. Docked, the system's clock is higher already and stays as it is. With sys-clk or Horizon OC,
 turn it off so that the two do not work against each other.
 
