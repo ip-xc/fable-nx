@@ -28,6 +28,10 @@ bool DekoCachedUpload();
 uint32_t TextureCheckFrames();
 // geometry_cache in the settings (deko3d): unchanged vertex and index data drawn from a GPU copy (GRAPHICSMODS.md)
 bool GeometryCache();
+// frame_generation in the settings (deko3d): a picture made between every two of the game's (framegen.h)
+bool FrameGeneration();
+// the renderer: frame generation works; the game then runs at 30 fps whatever fps_cap says
+void SetFrameGenerationRunning(bool on);
 // fps_counter in the settings: the FPS counter is on at start (+ and - held for 3 s switch it, deko.cpp)
 bool FpsCounter();
 // the game's own "Switch Settings" pages (game/src/game/menu.cpp): a setting by its action number, on/off as 0 and 1.

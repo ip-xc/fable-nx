@@ -78,7 +78,7 @@ void Fatal(const char* format, ...) {
 
 Device::~Device() { Destroy(); }
 
-void Device::Create(bool zcull) {
+void Device::Create(bool zcull, uint32_t scratch) {
     Log("[dk] creating the deko3d device (origin upper left, depth 0..1)");
     FlushLog();
     DkDeviceMaker dm;
@@ -90,9 +90,13 @@ void Device::Create(bool zcull) {
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, device_);
     qm.flags = DkQueueFlags_Graphics | DkQueueFlags_MediumPrio | (zcull ? DkQueueFlags_EnableZcull : DkQueueFlags_DisableZcull);
+    if (scratch) {
+        qm.flags |= DkQueueFlags_Compute;
+        qm.perWarpScratchMemorySize = scratch;
+    }
     qm.commandMemorySize = 1u << 20;
     qm.flushThreshold = qm.commandMemorySize / 8;
-    Log("[dk] creating the queue: graphics, ZCULL %s", zcull ? "on" : "off");
+    Log("[dk] creating the queue: graphics%s, ZCULL %s", scratch ? " and compute" : "", zcull ? "on" : "off");
     FlushLog();
     queue_ = dkQueueCreate(&qm);
 }

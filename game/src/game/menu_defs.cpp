@@ -481,7 +481,8 @@ struct Builder {
         return {Choice("Button Layout", kButtonLayout, x, y, {Text("UI_TEXT_OFF", "Xbox"), Text("UI_TEXT_OFF", "Nintendo")}, true)};
     }
     std::vector<uint32_t> Display(float x, float y) {
-        return {Choice("Aspect Ratio", kAspectRatio, x, y, {Text("UI_TEXT_OFF", "Stretched"), Text("UI_TEXT_OFF", "4:3")}, true)};
+        return {Choice("Aspect Ratio", kAspectRatio, x, y, {Text("UI_TEXT_OFF", "Stretched"), Text("UI_TEXT_OFF", "4:3")}, true),
+                Choice("Frame Generation", kFrameGeneration, x, y + 30, {defs.Find("UI_TEXT_OFF"), defs.Find("UI_TEXT_ON")})};
     }
     uint32_t Note(const char* text, float x, float y) {
         uint32_t i = Text("UI_OPTIONS_SLIDER_TEXT_VIBRATION", text);
@@ -510,6 +511,7 @@ constexpr const char* kRestartNote = "* Restart the game to apply";
 constexpr const char* kScaleNote = "Native = 640x480 (Xbox), 2x = 1280x960";
 constexpr const char* kStretchedNote = "Stretched: fills the whole screen";
 constexpr const char* kOriginalNote = "4:3: original Xbox picture, black bars at the sides";
+constexpr const char* kFrameGenNote = "Frame Generation: 30 to 60 FPS, needs Lossless.dll";
 constexpr const char* kXboxNote = "Xbox: A/B/X/Y by position";
 constexpr const char* kNintendoNote = "Nintendo: A/B and X/Y swapped, as printed";
 
@@ -530,7 +532,7 @@ void Title(Defs& defs) {
            {b.Button("Display", kOpenDisplay, 0, 0), b.Button("Performance", kOpenPerformance, 0, 30),
             b.Button("Controls", kOpenControls, 0, 60)}, "UI_HELPERS_KEYBOARD");
     b.Page(kDisplayPage, "Display", "UI_FRONTEND_LIST_OPTIONS_MENU", b.Display(-100, -50), "UI_HELPERS_OPTIONS",
-           {b.Note(kStretchedNote, 132, 170), b.Note(kOriginalNote, 132, 195)});
+           {b.Note(kStretchedNote, 132, 200), b.Note(kOriginalNote, 132, 225), b.Note(kFrameGenNote, 132, 250)});
     std::vector<uint32_t> perf = b.Performance(-100, -65);
     perf.push_back(b.Button("Reset to Default", kResetPerformance, 0, 138));
     b.Page(kPerformancePage, "Performance", "UI_FRONTEND_LIST_OPTIONS_MENU", perf, "UI_HELPERS_OPTIONS",
@@ -559,14 +561,14 @@ void Pause(Defs& defs) {
     uint32_t perf = PauseRows(defs, b, "Performance", b.Performance(56, -60),
                               {b.Note(kScaleNote, 65, 325), b.Note(kRestartNote, 65, 350)});
     uint32_t display = PauseRows(defs, b, "Display", b.Display(56, -60),
-                                 {b.Note(kStretchedNote, 65, 325), b.Note(kOriginalNote, 65, 350)});
+                                 {b.Note(kStretchedNote, 65, 300), b.Note(kOriginalNote, 65, 325), b.Note(kFrameGenNote, 65, 350)});
     uint32_t controls = PauseRows(defs, b, "Controls", b.Controls(56, -60),
                                   {b.Note(kXboxNote, 65, 325), b.Note(kNintendoNote, 65, 350)});
 
     uint32_t reset = b.Entry("UI_MENU_ENTRY_LOGIN", "Reset Performance", "Set all performance settings to their defaults.", 0, 20, 50);
     SetAction(defs.Data(reset), kResetPerformance);
     uint32_t list = defs.Clone("UI_XLIVE_LIST", b.Next());
-    SetChildren(defs.Data(list), {b.Entry("UI_MENU_ENTRY_AUDIO_OPTIONS", "Display", "Shape of the picture: Stretched or 4:3.", display, 5, -25),
+    SetChildren(defs.Data(list), {b.Entry("UI_MENU_ENTRY_AUDIO_OPTIONS", "Display", "Shape of the picture and Frame Generation.", display, 5, -25),
                                   b.Entry("UI_MENU_ENTRY_AUDIO_OPTIONS", "Performance", "Resolution and speed of the Switch version.", perf, 10, 0),
                                   b.Entry("UI_MENU_ENTRY_AUDIO_OPTIONS", "Controls", "Layout of the A/B/X/Y buttons.", controls, 15, 25), reset, defs.Find("UI_SELECT_FOR_LIST"), defs.Find("UI_BACK_FOR_LIST"), b.Text("UI_TITLE_XLIVE", "Switch Settings")});
     SetNoRows(defs.Data(list), 4, 7);

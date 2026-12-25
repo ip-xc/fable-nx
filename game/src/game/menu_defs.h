@@ -26,6 +26,7 @@ enum Action : uint32_t {
     kGpuBoost,
     kButtonLayout = 0x5320,
     kAspectRatio = 0x5330,
+    kFrameGeneration,
     kLast = 0x53FF,
 };
 

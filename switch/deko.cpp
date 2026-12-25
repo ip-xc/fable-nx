@@ -36,6 +36,7 @@
 #include "core/log.h"
 #include "dk_core.h"
 #include "dk_glsl.h"
+#include "framegen.h"
 #include "gpu/backend.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
@@ -109,13 +110,14 @@ O vs(uint id : SV_VertexID) {
 float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
 )";
 
-// the FPS counter (fps_counter in the settings, or + and - held together for 3 s): a line of up to 14 characters in a
-// 5x7 pixel font, and below it the times of the last 128 frames as bars, over a translucent box. Each character's 35
+// the FPS counter (fps_counter in the settings, or + and - held together for 3 s): a line of up to 32 characters in a
+// 5x7 pixel font, and below it the times of the last 128 frames as bars, over a translucent box (box: its size,
+// the characters, how many of them are red at the start). Each character's 35
 // pixels come in two uints (bit row * 5 + column), so the shader needs no font of its own. Sizes are pixels at 720p.
 // The parts of a vector are chosen with conditions: on the console v[i] with a calculated i always read the first ones
 // ("30 FPS" came out as "33 PP"); the emulator did it right.
 const char* kHudHlsl = R"(
-cbuffer B : register(b1) { float4 box; uint4 glyphs[8]; float4 times[32]; };
+cbuffer B : register(b1) { float4 box; uint4 glyphs[16]; float4 times[32]; };
 struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
 O vs(uint id : SV_VertexID) {
     O o;
@@ -134,11 +136,11 @@ float4 psmain(O i) : SV_Target {
             uint4 two = glyphs[ch >> 1];
             uint2 one = (ch & 1) != 0 ? two.zw : two.xy;
             uint w = b >= 32 ? one.y : one.x;
-            if ((w >> (b & 31)) & 1) return float4(1, 1, 1, 0.95);
+            if ((w >> (b & 31)) & 1) return ch < (int)box.w ? float4(1, 0.15, 0.1, 1) : float4(1, 1, 1, 0.95);
         }
     }
     // the graph: 128 bars of 2 pixels, the newest on the right; 48 pixels are 66.7 ms, the line is 33.3 ms (30 fps)
-    int2 g = int2(q.x, 74 - q.y);
+    int2 g = int2(q.x - ((int)box.x - 272) / 2, 74 - q.y);
     if (g.x >= 0 && g.x < 256 && g.y >= 0 && g.y < 48) {
         int n = g.x >> 1, part = n & 3;
         float4 four = times[n >> 2];
@@ -154,7 +156,7 @@ float4 psmain(O i) : SV_Target {
 }
 )";
 
-constexpr int kHudChars = 14, kHudTimes = 128;
+constexpr int kHudChars = 32, kHudTimes = 128;
 
 // the 5x7 font of the counter: the characters it writes
 struct HudGlyph {
@@ -174,6 +176,8 @@ constexpr HudGlyph kHudFont[] = {
     {'9', {"01110", "10001", "10001", "01111", "00001", "00010", "01100"}},
     {'.', {"00000", "00000", "00000", "00000", "00000", "01100", "01100"}},
     {'F', {"11111", "10000", "10000", "11110", "10000", "10000", "10000"}},
+    {'G', {"01110", "10001", "10000", "10111", "10001", "10001", "01111"}},
+    {'|', {"00100", "00100", "00100", "00100", "00100", "00100", "00100"}},
     {'P', {"11110", "10001", "10001", "11110", "10000", "10000", "10000"}},
     {'S', {"01111", "10000", "10000", "01110", "00001", "00001", "11110"}},
     {'m', {"00000", "00000", "11010", "10101", "10101", "10101", "10101"}},
@@ -363,12 +367,12 @@ public:
         else
             started_ = true;
     }
-    // GLSL to DKSH on the worker, waiting for it; empty on failure (the reason logged)
-    std::vector<uint8_t> Compile(bool vertex, std::string glsl, const char* name) {
+    // GLSL to DKSH on the worker, waiting for it; empty on failure (the reason logged). later: after all others
+    std::vector<uint8_t> Compile(uam::Stage stage, std::string glsl, const char* name, bool later = false) {
         if (!started_) return {};
         std::unique_lock lock(m_);
-        Job job{vertex, std::move(glsl), {}, false};
-        jobs_.push_back(&job);
+        Job job{stage, std::move(glsl), {}, false, {}};
+        (later ? later_ : jobs_).push_back(&job);
         cv_.notify_all();
         done_cv_.wait(lock, [&] { return job.done; });
         if (job.dksh.empty()) LOGE("deko3d: uam failed on %s: %s", name, job.log.c_str());
@@ -377,7 +381,7 @@ public:
 
 private:
     struct Job {
-        bool vertex;
+        uam::Stage stage;
         std::string glsl;
         std::vector<uint8_t> dksh;
         bool done;
@@ -393,11 +397,15 @@ private:
             Job* job;
             {
                 std::unique_lock lock(m_);
-                cv_.wait(lock, [&] { return !jobs_.empty(); });
-                job = jobs_.front();
-                jobs_.pop_front();
+                cv_.wait(lock, [&] { return !jobs_.empty() || !later_.empty(); });
+                std::deque<Job*>& from = jobs_.empty() ? later_ : jobs_;
+                job = from.front();
+                from.pop_front();
             }
-            uam::Result r = uam::compile(job->vertex ? uam::Stage::Vertex : uam::Stage::Fragment, job->glsl.c_str());
+            // compute shaders (frame generation) without banjo-nx's passes, which were made for a game's draws; 1471 is
+            // uam's default (nv50_ir_peephole.cpp)
+            uam::setBanjoFlags(job->stage == uam::Stage::Compute ? 0 : 1471);
+            uam::Result r = uam::compile(job->stage, job->glsl.c_str());
             std::lock_guard lock(m_);
             job->dksh = r.ok ? std::move(r.dksh) : std::vector<uint8_t>{};
             job->log = std::move(r.log);
@@ -409,7 +417,7 @@ private:
     bool started_ = false;
     std::mutex m_;
     std::condition_variable cv_, done_cv_;
-    std::deque<Job*> jobs_;
+    std::deque<Job*> jobs_, later_;
 };
 
 class DekoBackend final : public Backend {
@@ -452,6 +460,7 @@ private:
     void Retire(Image& im);
     void View(const Image& im, DkImageView& v, bool attach = false) const;
     uint32_t NewDescriptor(const Image& im);
+    uint32_t NewDescriptor(const DkImageView& v);
     uint32_t SamplerSlot(const DkSampler& s);
     Upload Reserve(uint32_t size, uint32_t align = 16);
     Upload Constants(const void* data, size_t bytes);
@@ -519,7 +528,10 @@ private:
 
     // present
     void EnsureSwapchain();
-    void DrawFrame(Target* t, int image);
+    void DrawFrame(Target* t, const DkImageView& v);
+    // a picture (its descriptor) over a rectangle of v
+    void DrawPicture(const DkImageView& v, uint32_t desc, bool gamma, float x, float y, float w, float h);
+    void PresentGenerated();
     void UploadGammaRamp();
     void ReleaseOldTextures();
     void ApplySettings();
@@ -536,6 +548,13 @@ private:
     std::chrono::steady_clock::time_point frame_t_{};
     std::vector<float> frame_times_;   // since the last perf lines
     uint64_t hud_frames_ = 0;
+    int hud_red_ = 0;                  // characters at the start of hud_text_ that are red
+    uint64_t shown_ = 0, hud_shown_ = 0;  // pictures put on the screen: the game's and the generated ones
+    FrameGen framegen_;
+    uint32_t framegen_shown_ = 0;  // which of its images holds the game's picture
+    uint32_t framegen_serial_ = 0, framegen_desc_[3] = {};
+    uint64_t framegen_ns_ = 0, framegen_works_ = 0, framegen_made_ = 0;
+    bool framegen_timed_[kSlots] = {};
     std::chrono::steady_clock::time_point hud_t_{}, hud_hold_{};
     bool hud_held_ = false, hud_toggled_ = false;
 
@@ -680,7 +699,11 @@ bool DekoBackend::Init(uint32_t width, uint32_t height) {
     compiler_.Start();
     gpu::g_native_polygons = true;  // fans, quads and polygons drawn as they are, without a rebuilt triangle list
     gpu::g_packed_strides = true;   // 6 and 3 byte vertices read as they are, not converted on the CPU
-    device_.Create(false);  // ZCULL off until checked (NFSMW-NX's item 6)
+    framegen_.Find((app::ExeDir() / "lsfg").string());
+    device_.Create(false, framegen_.found() ? FrameGen::kScratchPerWarp : 0);  // ZCULL off until checked (NFSMW-NX's item 6)
+    framegen_.Init(device_, [this](std::string glsl) {
+        return compiler_.Compile(uam::Stage::Compute, std::move(glsl), "a frame generation shader", true);
+    });
     compress_ = host::HwCompression();
     dk::CoreConfig config;
     config.slots = kSlots;
@@ -757,7 +780,7 @@ void DekoBackend::Precompile() {
         f.read(reinterpret_cast<char*>(words.data()), std::streamsize(words.size() * 4));
         dkglsl::Glsl g = dkglsl::FromSpirv(words);
         std::vector<uint8_t> dksh;
-        if (!g.text.empty()) dksh = compiler_.Compile(g.stage == dkglsl::Stage::Vertex, std::move(g.text), p.stem().string().c_str());
+        if (!g.text.empty()) dksh = compiler_.Compile(g.stage == dkglsl::Stage::Vertex ? uam::Stage::Vertex : uam::Stage::Fragment, std::move(g.text), p.stem().string().c_str());
         if (dksh.empty()) {
             failed++;
             continue;
@@ -816,6 +839,12 @@ void DekoBackend::View(const Image& im, DkImageView& v, bool attach) const {
 
 // a descriptor slot for its sampled view, written in order with the commands
 uint32_t DekoBackend::NewDescriptor(const Image& im) {
+    DkImageView v;
+    View(im, v);
+    return NewDescriptor(v);
+}
+
+uint32_t DekoBackend::NewDescriptor(const DkImageView& v) {
     uint32_t slot;
     if (!free_desc_.empty()) {
         slot = free_desc_.back();
@@ -827,8 +856,6 @@ uint32_t DekoBackend::NewDescriptor(const Image& im) {
         LOGE("deko3d: out of image descriptors");
         return 0;
     }
-    DkImageView v;
-    View(im, v);
     DkImageDescriptor d;
     dkImageDescriptorInitialize(&d, &v, false, false);
     if (!core_.WorkOpen()) BeginWork();
@@ -1004,7 +1031,7 @@ void DekoBackend::BeginWork() {
     rend_color_ = rend_depth_ = nullptr;
     core_.BindDescriptors();
     // the slot's GPU time: a timestamp at its start, one at its end (Submit)
-    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 32);
+    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 64);
     timed_[slot] = true;
 }
 
@@ -1012,8 +1039,14 @@ void DekoBackend::ReadTiming(uint32_t slot) {
     if (!timed_[slot] || work_ <= kSlots) return;
     timed_[slot] = false;
     uint64_t t0, t1;
-    std::memcpy(&t0, core_.QueriesCpu() + slot * 32 + 8, 8);
-    std::memcpy(&t1, core_.QueriesCpu() + slot * 32 + 24, 8);
+    if (framegen_timed_[slot]) {
+        framegen_timed_[slot] = false;
+        std::memcpy(&t0, core_.QueriesCpu() + slot * 64 + 40, 8);
+        std::memcpy(&t1, core_.QueriesCpu() + slot * 64 + 56, 8);
+        if (t1 > t0) framegen_ns_ += uint64_t(double(t1 - t0) * dk::kNsPerGpuUnit), framegen_works_++;
+    }
+    std::memcpy(&t0, core_.QueriesCpu() + slot * 64 + 8, 8);
+    std::memcpy(&t1, core_.QueriesCpu() + slot * 64 + 24, 8);
     if (t1 > t0) {
         gpu_ns_ += uint64_t(double(t1 - t0) * dk::kNsPerGpuUnit);
         gpu_works_++;
@@ -1024,7 +1057,7 @@ void DekoBackend::ReadTiming(uint32_t slot) {
 void DekoBackend::Submit(bool wait) {
     if (!core_.WorkOpen()) BeginWork();
     uint32_t slot = uint32_t(work_ % kSlots);
-    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 32 + 16);
+    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 64 + 16);
     core_.EndWork();
     rendering_ = false;
     if (wait) {
@@ -1149,7 +1182,7 @@ const DkShader* DekoBackend::LoadDksh(uint64_t hash, const std::vector<uint32_t>
             LOGE("deko3d: %s does not convert to GLSL: %s", name, g.error.c_str());
             return nullptr;
         }
-        dksh = compiler_.Compile(stage == vkshader::Stage::Vertex, std::move(g.text), name);
+        dksh = compiler_.Compile(stage == vkshader::Stage::Vertex ? uam::Stage::Vertex : uam::Stage::Fragment, std::move(g.text), name);
         compiles_++;
         compile_ns_ += TickNs() - t0;
         if (dksh.empty()) return nullptr;
@@ -2232,7 +2265,7 @@ void DekoBackend::RecordLate(uint32_t data) {
 void DekoBackend::EnsureSwapchain() {
     int w, h;
     host::WindowPixels(w, h);
-    bool vsync = app::Get().vsync;
+    bool vsync = app::Get().vsync || framegen_.running();  // generated pictures only make sense a vsync apart
     if (swapchain_.created() && uint32_t(w) == swap_w_ && uint32_t(h) == swap_h_ && vsync == vsync_) return;
     if (core_.WorkOpen()) Submit(true);
     swapchain_.Create(device_, uint32_t(w), uint32_t(h), vsync ? 1 : 0);
@@ -2242,15 +2275,12 @@ void DekoBackend::EnsureSwapchain() {
     LOGR("deko3d: swapchain %ux%u, vsync %s", swap_w_, swap_h_, vsync ? "on" : "off");
 }
 
-void DekoBackend::DrawFrame(Target* t, int image) {
+void DekoBackend::DrawFrame(Target* t, const DkImageView& v) {
     // the frame over black: across a wide screen, or in the console's 4:3 (aspect_ratio)
-    DkImage& sw = swapchain_.Image(image);
     rendering_ = false;
     rend_color_ = rend_depth_ = nullptr;
     if (t) Sample(t->img);
     Barrier();
-    DkImageView v;
-    dkImageViewDefaults(&v, &sw);
     dkCmdBufBindRenderTarget(Cb(), &v, nullptr);
     rendering_ = false;
     SetScissor(0, 0, int32_t(swap_w_), int32_t(swap_h_));
@@ -2259,11 +2289,15 @@ void DekoBackend::DrawFrame(Target* t, int image) {
     float aspect = app::Widescreen() && !host::OriginalAspect() ? 16.0f / 9.0f : 4.0f / 3.0f;
     float w = float(swap_w_), h = float(swap_h_);
     float vw = std::min(w, h * aspect), vh = vw / aspect;
+    DrawPicture(v, t->img.desc, gamma_, (w - vw) / 2, (h - vh) / 2, vw, vh);
+}
+
+void DekoBackend::DrawPicture(const DkImageView& v, uint32_t desc, bool gamma, float x, float y, float w, float h) {
     uint64_t hv, hp;
     const DkShader* vs = Module(kBlitHlsl, "vs", vkshader::Stage::Vertex, hv);
     const DkShader* ps = Module(kBlitHlsl, "psmain", vkshader::Stage::Pixel, hp);
     if (!vs || !ps) return;
-    float c[8] = {0, 0, 1, 1, gamma_ ? 1.0f : 0.0f, 0, 1, 1};
+    float c[8] = {0, 0, 1, 1, gamma ? 1.0f : 0.0f, 0, 1, 1};
     Upload cb = Constants(c, sizeof(c));
     // the upload may have ended the slot: the swapchain image bound again
     dkCmdBufBindRenderTarget(Cb(), &v, nullptr);
@@ -2273,7 +2307,7 @@ void DekoBackend::DrawFrame(Target* t, int image) {
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, pair, 2);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 1, cb.gpu, kUboRange);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, cb.gpu, kUboRange);
-    const DkResHandle tex[2] = {dkMakeTextureHandle(t->img.desc, linear_), dkMakeTextureHandle(lut_.desc, point_)};
+    const DkResHandle tex[2] = {dkMakeTextureHandle(desc, linear_), dkMakeTextureHandle(lut_.desc, point_)};
     dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, tex, 2);
     DkRasterizerState rs;
     dkRasterizerStateDefaults(&rs);
@@ -2291,10 +2325,9 @@ void DekoBackend::DrawFrame(Target* t, int image) {
     dkCmdBufBindColorWriteState(cmd, &cw);
     dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
     dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
-    SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
-    SetScissor(0, 0, int32_t(w), int32_t(h));
+    SetViewport(x, y, w, h);
+    SetScissor(0, 0, int32_t(swap_w_), int32_t(swap_h_));
     dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
-    if (hud_on_) DrawHud(v);
 }
 
 // + and - held together for 3 s switch the counter on or off; its numbers are the last half second's
@@ -2319,6 +2352,7 @@ void DekoBackend::UpdateHud() {
             hud_text_[0] = 0;
             hud_t_ = now;
             hud_frames_ = presents_;
+            hud_shown_ = shown_;
             LOGR("FPS counter %s", hud_on_ ? "on" : "off");
         }
     } else {
@@ -2329,8 +2363,17 @@ void DekoBackend::UpdateHud() {
     uint64_t n = presents_ - hud_frames_;
     if (el < 0.5 || n == 0) return;
     const double ms = el * 1000.0 / double(n);
-    std::snprintf(hud_text_, sizeof(hud_text_), ms < 99.95 ? "%.0f FPS %.1f ms" : "%.0f FPS %.0f ms", double(n) / el, ms);
+    // "FG 60 FPS | FPS 30 | 33.3 ms": the pictures shown with the generated ones (FG in red), the game's own, their time
+    int at = 0;
+    hud_red_ = 0;
+    if (framegen_.running()) {
+        at = std::snprintf(hud_text_, sizeof(hud_text_), "FG %.0f FPS | ", double(shown_ - hud_shown_) / el);
+        hud_red_ = 2;
+    }
+    std::snprintf(hud_text_ + at, sizeof(hud_text_) - size_t(at), ms < 99.95 ? "FPS %.0f | %.1f ms" : "FPS %.0f | %.0f ms",
+                  double(n) / el, ms);
     hud_t_ = now;
+    hud_shown_ = shown_;
     hud_frames_ = presents_;
 }
 
@@ -2342,12 +2385,13 @@ void DekoBackend::DrawHud(const DkImageView& v) {
     const DkShader* ps = Module(kHudHlsl, "psmain", vkshader::Stage::Pixel, hp);
     if (!vs || !ps) return;
     // 8 pixels around, the text 21 high, a gap of 6, the graph 256 by 48
-    constexpr float kWidth = 272, kHeight = 91;
+    constexpr float kHeight = 91;
+    const float kWidth = std::max(272.0f, float(n * 18 - 3 + 16));
     struct {
         float box[4];
-        uint32_t glyphs[32];
+        uint32_t glyphs[kHudChars * 2];
         float times[kHudTimes];
-    } c = {{kWidth, kHeight, float(n), 0}, {}, {}};
+    } c = {{kWidth, kHeight, float(n), float(hud_red_)}, {}, {}};
     static_assert(sizeof(c) <= kUboRange);
     for (int i = 0; i < kHudTimes; i++) c.times[i] = hud_times_[(presents_ + 1 + uint64_t(i)) % kHudTimes];
     for (int i = 0; i < n; i++) {
@@ -2470,6 +2514,42 @@ void DekoBackend::SaveShot(Target& t) {
     LOGR("screenshot saved: %s", (dir / name).string().c_str());
 }
 
+// the game's picture is drawn into the image FrameGen gave: makes the picture between it and the one before and shows it
+void DekoBackend::PresentGenerated() {
+    if (framegen_serial_ != framegen_.serial()) {
+        framegen_serial_ = framegen_.serial();
+        for (uint32_t i = 0; i < 3; i++) {
+            if (framegen_desc_[i]) retired_desc_[work_ % kSlots].push_back(framegen_desc_[i]);
+            DkImageView v;
+            dkImageViewDefaults(&v, &framegen_.Shown(i));
+            framegen_desc_[i] = NewDescriptor(v);
+        }
+    }
+    framegen_shown_ = framegen_.current();
+    const uint32_t slot = uint32_t(work_ % kSlots);
+    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 64 + 32);
+    const bool made = framegen_.Record(Cb());
+    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 64 + 48);
+    framegen_timed_[slot] = made;
+    core_.SubmitPartial();
+    core_.BindDescriptors();
+    rendering_ = false;
+    if (!made) return;
+    framegen_made_++;
+    uint64_t ta = TickNs();
+    const int image = swapchain_.Acquire();
+    phase_ns_[kPhAcquire] += TickNs() - ta;
+    DkImageView v;
+    dkImageViewDefaults(&v, &swapchain_.Image(image));
+    DrawPicture(v, framegen_desc_[2], false, 0, 0, float(swap_w_), float(swap_h_));
+    if (hud_on_) DrawHud(v);
+    core_.SubmitPartial();
+    swapchain_.Present(image);
+    core_.BindDescriptors();
+    shown_++;
+    host::OverlaysFrame(swap_w_, swap_h_);
+}
+
 void DekoBackend::Present(const Surface& front) {
     DK_GATE();
     Target* t = EnsureTarget(front, false);
@@ -2480,17 +2560,31 @@ void DekoBackend::Present(const Surface& front) {
     // the frame's draws go to the GPU before the acquire, which makes the queue wait for the screen's image: the GPU
     // works on them meanwhile. The slot's GPU time ends here, without that wait.
     uint32_t slot = uint32_t(work_ % kSlots);
-    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 32 + 16);
+    dkCmdBufReportCounter(Cb(), DkCounter_Timestamp, core_.QueriesGpu() + slot * 64 + 16);
     core_.SubmitPartial();
     core_.BindDescriptors();
+    // frame generation: the game's picture goes into an image of its own, and what is shown is copied from there
+    const DkImage* into = framegen_.Begin(host::FrameGeneration(), swap_w_, swap_h_);
+    host::SetFrameGenerationRunning(framegen_.running());
+    if (into) {
+        DkImageView v;
+        dkImageViewDefaults(&v, into);
+        DrawFrame(t, v);
+        PresentGenerated();
+    }
     uint64_t ta = TickNs();
     int image = swapchain_.Acquire();
     phase_ns_[kPhAcquire] += TickNs() - ta;
     UpdateHud();
-    DrawFrame(t, image);
+    DkImageView v;
+    dkImageViewDefaults(&v, &swapchain_.Image(image));
+    if (into) DrawPicture(v, framegen_desc_[framegen_shown_], false, 0, 0, float(swap_w_), float(swap_h_));
+    else DrawFrame(t, v);
+    if (hud_on_) DrawHud(v);
     uint64_t tp = TickNs();
     core_.EndWork();
     swapchain_.Present(image);
+    shown_++;
     phase_ns_[kPhPresent] += TickNs() - tp;
     host::OverlaysFrame(swap_w_, swap_h_);  // MVP05: Status Monitor's FPS and RES
     presents_++;
@@ -2543,6 +2637,11 @@ void DekoBackend::LogPerf() {
              frame_times_.back(), frame_times_.size());
         frame_times_.clear();
     }
+    if (framegen_works_ || framegen_made_)
+        LOGR("perf: frame generation: %.1f pictures a second shown, %llu made for %.0f frames, gpu %.2f ms each",
+             double(framegen_made_) / secs + n / secs, (unsigned long long)framegen_made_, n,
+             framegen_works_ ? double(framegen_ns_) / 1e6 / double(framegen_works_) : -1.0);
+    framegen_ns_ = framegen_works_ = framegen_made_ = 0;
     LOGR("perf: ms a frame: rec %.2f, wait %.2f (%.2f/%.2f/%.2f/%.2f/%.2f/%.2f), rt %.2f, gpu %.2f, idle %.2f; "
          "%.0f draws, %.0f waits a frame",
          rec, wait, kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], rt, gpu_ms, idle, draws, waits);

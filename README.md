@@ -169,6 +169,11 @@ sdmc:/switch/fable/game/Media/...          <- from your disc
   to 4 GB only.
 - Start it in **title mode**: hold **R** while starting any installed game, then pick Fable in the homebrew menu.
   Applet mode (album) does not have enough memory.
+- **Frame Generation (optional):** put `Lossless.dll` from **your own copy** of
+  [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) at
+  `sdmc:/switch/fable/lsfg/Lossless.dll` (or `sdmc:/config/lsfg/Lossless.dll`), then switch it on under
+  **Switch Settings → Display**. The DLL is only read, never run, and is not part of this repository or its releases:
+  please do not share it, nor the shader cache made from it (`lsfg/deko3d/`). Checked with version 3.2.2.
 - For a forwarder, pick the **39-bit** address space: the game reserves 4 GB of addresses for the Xbox's memory.
 - Logs: `sdmc:/switch/fable/logs/fable.log`. Saves: `sdmc:/switch/fable/hdd/`.
 
@@ -218,6 +223,7 @@ the selected row. The values are saved in `fable-settings.toml`, never in the ga
 | Setting | Values (default) | What it does | Good to know |
 |---|---|---|---|
 | **Aspect Ratio** | Stretched, 4:3 (**Stretched**) | **Stretched** draws the picture over the whole screen. **4:3** shows it in the shape the Xbox made it, with black bars at the sides | The game's picture is always 4:3, so Stretched makes everything a third wider. No effect on speed is expected |
+| **Frame Generation** | OFF, ON (**OFF**) | Makes a picture between every two of the game's: 30 fps are shown as 60. The game itself runs at 30 fps while it is on, whatever Framerate says | Needs your own `Lossless.dll` on the SD card ([Installing](#installing)); without it nothing changes. The shaders are made once, in about 10 s, while the game runs. Costs about 4.5 ms of GPU time a picture in handheld mode (GPU Boost on) and some input delay. Fast camera turns can look slightly smeared |
 
 #### Performance
 
@@ -269,6 +275,7 @@ Saving in the game writes the file anew: the values stay, comments are lost.
 | `cpu_mhz` | `1785` | CPU clock while the game runs, restored on exit; `0` leaves the system's | Set `0` with sys-clk or Horizon OC. More heat and battery use than stock |
 | `gpu_mhz`, `mem_mhz` | `0` | The same for GPU and memory | `0` leaves the GPU to GPU Boost |
 | `saltynx` | `true` | FPS and resolution for Status Monitor, follows ReverseNX-RT | Does nothing without SaltyNX |
+| `frame_generation` | `false` | Frame Generation | In the game. Needs `Lossless.dll` |
 | `fps_counter` | `false` | FPS counter and frame graph on from the start | |
 | `profile` | `false` | Writes `logs/prof.bin` for developers | Does not work in emulators |
 
@@ -289,13 +296,16 @@ Saving in the game writes the file anew: the values stay, comments are lost.
 | `sdk/` | The recompilation SDK: recompiler, XDK signatures (`xdk/5849`), runtime (kernel, D3D8, DirectSound, render thread) |
 | `game/` | `config/game.toml` (recompiler input with the hand-made entries), `src/` (game info, hooks, the Switch Settings pages: `menu.cpp`, `menu_defs.cpp`) |
 | `tools/` | Build scripts |
-| `third_party/` | Zydis, toml++, glslang, SPIRV-Cross, uam, Dear ImGui, SDL3, Vulkan headers |
+| `third_party/` | Zydis, toml++, glslang, SPIRV-Cross, uam, lsfg-deko3d, Dear ImGui, SDL3, Vulkan headers |
 | `GRAPHICSMODS.md` | All graphics and performance changes |
 
 ## Credits
 - **[XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp)** (recompiler and runtime): TGP482.
 - **[mvp-nx](https://github.com/xsaja/mvp-nx)** (the Switch layer and deko3d renderer this port starts from): xsaja.
   It credits ChanseyIsTheBest, maddog847, gerisson1996 (BLACK-NX-PORT), RanggaCasper, StevensND, R-drg and others.
+- **Frame generation:** the library in `third_party/lsfg-deko3d` (PalindromicBreadLoaf, Dolphin-NX) and its GPU side, from
+  [NetherSX2_nx](https://github.com/NaGaa95/NetherSX2_nx), GPL-3.0-or-later. The shaders are Lossless Scaling's and come
+  from the player's own `Lossless.dll`.
 - **[deko3d](https://github.com/devkitPro/deko3d)** and **[uam](https://github.com/devkitPro/uam)**: fincs.
   **[libnx](https://github.com/switchbrew/libnx)** and **[devkitPro](https://devkitpro.org)**.
 - glslang, SPIRV-Cross (Khronos Group), Zydis, toml++, Dear ImGui, SDL, zstd, expat, zlib.

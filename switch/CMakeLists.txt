@@ -68,6 +68,22 @@ add_library(spirv_cross_glsl STATIC ${SPVC}/spirv_cross.cpp ${SPVC}/spirv_parser
                                     ${SPVC}/spirv_cfg.cpp ${SPVC}/spirv_glsl.cpp)
 target_include_directories(spirv_cross_glsl PUBLIC ${SPVC})
 target_compile_options(spirv_cross_glsl PRIVATE -O2 -w)
+# frame generation (framegen.cpp): reads the shaders out of the player's Lossless.dll, which is never part of this
+# repository. The revisions are part of the shader cache's key: change them with SPIRV-Cross or uam
+set(LSFG ${THIRD}/lsfg-deko3d)
+file(GLOB LSFG_SOURCES ${LSFG}/src/*.cpp)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/lsfg/lsfg/common/version.hpp CONTENT
+"#pragma once
+#include <string_view>
+namespace lsfg::version {
+inline constexpr std::string_view spirv_cross_revision = \"vulkan-sdk-1.4.363.0\";
+inline constexpr std::string_view uam_revision = \"fable-2\";
+}
+")
+add_library(lsfg STATIC ${LSFG_SOURCES} ${LSFG}/scheduler/SwitchLSFGScheduler.cpp)
+target_include_directories(lsfg PUBLIC ${LSFG}/include ${LSFG}/scheduler ${CMAKE_CURRENT_BINARY_DIR}/lsfg)
+target_link_libraries(lsfg PUBLIC spirv_cross_glsl)
+target_compile_options(lsfg PRIVATE -O2 -w)
 set(IMGUI_SOURCES ${THIRD}/imgui/imgui.cpp ${THIRD}/imgui/imgui_draw.cpp ${THIRD}/imgui/imgui_tables.cpp
     ${THIRD}/imgui/imgui_widgets.cpp)
 if(PORT_NVK)
@@ -88,7 +104,8 @@ endif()
 set(HOST_SOURCES ${RUNTIME_SOURCES} ${GAME_HOST_SOURCES} ${SWITCH_SOURCES})
 
 set(HOST_INCLUDES ${HOST}/compat ${SDK}/harness/compat ${HOST} ${GAME} ${SDK}/runtime ${GEN} ${CMAKE_CURRENT_BINARY_DIR}
-    ${THIRD}/glslang ${VULKAN_INCLUDE} ${THIRD}/SPIRV-Cross ${THIRD}/uam)
+    ${THIRD}/glslang ${VULKAN_INCLUDE} ${THIRD}/SPIRV-Cross ${THIRD}/uam
+    ${LSFG}/include ${LSFG}/scheduler ${CMAKE_CURRENT_BINARY_DIR}/lsfg)
 # x86 chars are signed, as the game's code and the runtime were written for
 set(HOST_OPTIONS -fno-strict-aliasing -fsigned-char)
 if(PORT_NVK)
@@ -133,7 +150,7 @@ if(HAVE_GEN)
         set(NVK_LIBS -Wl,--allow-multiple-definition ${NVK_SDK}/lib/libvulkan.a ${NVK_ARCHIVES} ${NVK_RLIBS})
     endif()
     target_link_libraries(fable PRIVATE
-        tomlplusplus::tomlplusplus glslang glslang-default-resource-limits uamlib spirv_cross_glsl deko3d
+        tomlplusplus::tomlplusplus glslang glslang-default-resource-limits lsfg uamlib spirv_cross_glsl deko3d
         -Wl,--start-group
         ${NVK_LIBS}
         zstd expat z nx stdc++ m pthread

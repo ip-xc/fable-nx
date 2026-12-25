@@ -57,3 +57,8 @@ autopress
 autopress.off
 padnow
 diagnow
+
+# LOSSLESS SCALING'S DLL AND ANYTHING MADE FROM IT: never pushed. The player puts their own copy on the SD card
+*[Ll]ossless*.dll
+/lsfg/
+*.dksh

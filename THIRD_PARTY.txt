@@ -64,3 +64,12 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
+
+
+lsfg-deko3d, from NetherSX2_nx (https://github.com/NaGaa95/NetherSX2_nx) at 7538df5
+
+Copyright 2026 PalindromicBreadLoaf, Dolphin Emulator Project and NetherSX2_nx contributors
+
+GPL-3.0-or-later (third_party/lsfg-deko3d/LICENSE.md). switch/framegen.cpp is adapted from its
+source/deko3d/dk_lsfg.cpp. Left out: src/compile_uam.cpp (replaced in switch/framegen.cpp). Added: scheduler/ from
+source/lsfg/. No part of Lossless Scaling is included: its Lossless.dll is supplied by the player.

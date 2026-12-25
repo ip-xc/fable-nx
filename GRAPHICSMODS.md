@@ -144,10 +144,30 @@ Fable predicts when a frame will be seen by counting the frames the GPU has fini
 buffer (`D3DDevice_InsertCallback`). That callback was never called, so by the code the game's time would have run ahead above
 30 fps. It is called now (`game/src/game/timing.cpp`). Measured at 31 to 45 fps: 10.02 s of game time in 10.02 s.
 
+## 15. Frame Generation (optional)
+`frame_generation` (Switch Settings, Display; off by default) shows a generated picture between every two of the game's,
+with the shaders of the player's own `Lossless.dll` on deko3d (`switch/framegen.cpp`, `third_party/lsfg-deko3d`). The DLL
+and the shaders made from it are not part of this repository. While it is on, the game runs at 30 fps at most.
+
+Measured on a console: handheld, 2x, GPU Boost on, 1280x720, performance mode, flow scale 1/4:
+
+| | Off | On |
+|---|---|---|
+| Oakvale, village square: game | 28.5 fps | 27.4 fps |
+| Oakvale, village square: shown | 28.5 fps | 55 fps |
+| Title, movies, quiet places: shown | 30 fps | 60 fps |
+
+- GPU time: 4.2 to 4.8 ms a generated picture. Memory: 12.8 MB of images.
+- The 25 shaders are made once (9.3 s, beside the running game) and cached on the SD card.
+- On the village square both sides are near the 33.3 ms of a 30 fps frame before frame generation adds anything: GPU 25.3 ms,
+  render thread 21.5 ms, title thread without pause (`idle` 0.15 ms). It is the title thread that misses the 30 fps.
+- The pause of about 12 s when a game loads is the same with it off (12.8 s) and on (11.8 s).
+- Fast camera turns can look slightly smeared. **Not measured:** docked mode, long sessions.
+
 ---
 
 ## Options in `fable-settings.toml`
-`fps_cap`, `gpu_boost`, `hw_compression`, `geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_scale`, `texture_check_frames`, `state_tracking`,
+`fps_cap`, `frame_generation`, `gpu_boost`, `hw_compression`, `geometry_cache`, `cpu_mhz`, `gpu_mhz`, `mem_mhz`, `render_scale`, `texture_check_frames`, `state_tracking`,
 `draw_copy`, `reuse_constants`, `render_spin_us`, `anisotropic_filtering`. See the comments in the file.
 
 ## Known limits and next steps

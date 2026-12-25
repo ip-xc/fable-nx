@@ -53,8 +53,9 @@ public:
     Device& operator=(const Device&) = delete;
     ~Device();
 
-    // zcull: DkQueueFlags_EnableZcull. A failure ends the process.
-    void Create(bool zcull);
+    // zcull: DkQueueFlags_EnableZcull. scratch: bytes of shader scratch memory a warp for a queue that also runs
+    // compute shaders, 0 for graphics alone. A failure ends the process.
+    void Create(bool zcull, uint32_t scratch = 0);
     // waits for the GPU and destroys the queue and the device; safe twice
     void Destroy();
     DkDevice device() const { return device_; }

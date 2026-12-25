@@ -83,6 +83,8 @@ uint32_t g_texture_check_frames = 1;  // FABLE: every frame
 // geometry_cache: vertex and index data that did not change drawn from a GPU copy (GRAPHICSMODS.md)
 bool g_geometry_cache = true;
 bool g_hw_compression = true;  // hw_compression: render targets in the GPU's compressed layout
+// frame_generation: off by default, needs the player's Lossless.dll (framegen.h)
+std::atomic<bool> g_frame_generation{false}, g_frame_generation_runs{false};
 // profile: the sampling profiler (profiler.cpp) writes logs/prof.bin
 bool g_profile = false;
 // fps_counter: the FPS and frame time counter at the top is on at start
@@ -104,6 +106,8 @@ bool DekoCachedUpload() { return g_dk_cached_upload; }
 uint32_t TextureCheckFrames() { return g_texture_check_frames; }
 bool GeometryCache() { return g_geometry_cache; }
 bool FpsCounter() { return g_fps_counter; }
+bool FrameGeneration() { return g_frame_generation; }
+void SetFrameGenerationRunning(bool on) { g_frame_generation_runs = on; }
 bool HwCompression() { return g_hw_compression; }
 
 uint32_t MenuGet(uint32_t action) {
@@ -118,6 +122,7 @@ uint32_t MenuGet(uint32_t action) {
         case fable_menu::kGpuBoost: return host::GpuBoost();
         case fable_menu::kButtonLayout: return g_buttons_by_name;
         case fable_menu::kAspectRatio: return g_original_aspect;
+        case fable_menu::kFrameGeneration: return g_frame_generation;
     }
     return 0;
 }
@@ -134,6 +139,7 @@ void MenuSet(uint32_t action, uint32_t value) {
         case fable_menu::kGpuBoost: host::SetGpuBoost(value != 0); break;
         case fable_menu::kButtonLayout: g_buttons_by_name = value != 0; break;
         case fable_menu::kAspectRatio: g_original_aspect = value != 0; break;
+        case fable_menu::kFrameGeneration: g_frame_generation = value != 0; break;
     }
 }
 
@@ -171,6 +177,7 @@ toml::table Table() {
                   {"saltynx", g_saltynx},
                   {"profile", g_profile},
                   {"fps_counter", g_fps_counter},
+                  {"frame_generation", g_frame_generation.load()},
                   {"reuse_constants", gpu::g_reuse_constants.load()},
                   {"vertex_constant_push", g_file_vsc_push},
                   {"gpu_boost", host::GpuBoost()},
@@ -236,6 +243,7 @@ void Load() {
     g_saltynx = t["saltynx"].value_or(g_saltynx);
     g_profile = t["profile"].value_or(g_profile);
     g_fps_counter = t["fps_counter"].value_or(g_fps_counter);
+    g_frame_generation = t["frame_generation"].value_or(false);
     host::SetGpuBoost(t["gpu_boost"].value_or(true));
     g_hw_compression = t["hw_compression"].value_or(g_hw_compression);
     gpu::g_reuse_constants = t["reuse_constants"].value_or(gpu::g_reuse_constants.load());
@@ -323,7 +331,7 @@ void Pace() {
     g_frames++;
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
-    uint32_t cap = Get().fps_cap;
+    uint32_t cap = g_frame_generation_runs ? 30 : Get().fps_cap;
     auto now = clock::now();
     if (!cap) {
         next = now;
