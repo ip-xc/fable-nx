@@ -62,7 +62,7 @@ back from the push buffer. The title thread records every draw for a **render th
   through a deko3d swapchain.
 
 **DirectSound** is mixed in software (Xbox ADPCM, streams, mix bins) and played through libnx's audio renderer.
-Bink videos and the WMA decoder run as recompiled game code.
+XMV videos and the WMA decoder run as recompiled game code; the color conversion of the videos is rewritten for ARM (NEON).
 
 ## Performance on the Tegra X1 (Switch V1)
 
