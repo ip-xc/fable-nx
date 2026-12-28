@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <fstream>
 
 #include "app/app.h"
@@ -39,6 +40,32 @@ uint32_t ReadXbeTitleId(const std::vector<uint8_t>& xbe) {
     const uint32_t length = u32(cert);
     if (length < 0x5C || length > xbe.size() - cert) return 0;
     return u32(cert + 8);
+}
+
+std::string Sha1(const std::vector<uint8_t>& data);
+
+// the program holds the code of one build of the game, recompiled at its addresses. Another build (another language or
+// region may be one) has other addresses and would crash: its entry point, kernel table and the place and size of
+// every section tell it apart. Copies with a changed certificate or a few patched bytes still pass.
+constexpr const char* kLayout = "e5e29968bc02ac780deed1167fa7f249921e68ef";  // Europe (En,Fr), version 2
+bool g_other_build = false;
+
+std::string XbeLayout(const std::vector<uint8_t>& xbe) {
+    auto u32 = [&](size_t off) {
+        uint32_t v = 0;
+        if (off + 4 <= xbe.size()) std::memcpy(&v, xbe.data() + off, 4);
+        return v;
+    };
+    const uint32_t base = u32(0x104), count = u32(0x11C);
+    if (count > 1024) return "invalid";
+    std::vector<uint32_t> words{base, u32(0x128) ^ 0xA8FC57ABu, u32(0x158) ^ 0x5B6D40B6u, count};
+    for (uint32_t i = 0; i < count; i++) {
+        const size_t header = size_t(u32(0x120) - base) + i * 56;
+        for (size_t field : {4, 8, 16}) words.push_back(u32(header + field));
+    }
+    std::vector<uint8_t> bytes(words.size() * 4);
+    std::memcpy(bytes.data(), words.data(), bytes.size());
+    return Sha1(bytes);
 }
 
 std::string Sha1(const std::vector<uint8_t>& data) {
@@ -100,6 +127,8 @@ void CheckImage(const kernel::Disc& disc, const fs::path& iso) {
 
 }  // namespace
 
+bool OtherBuildFound() { return g_other_build; }
+
 // the extracted files before any image, the first copy with the title ID wins; false when there is none (main.cpp
 // tells the player)
 bool FindGame(GameFiles& game) {
@@ -111,6 +140,12 @@ bool FindGame(GameFiles& game) {
         LOGR("Game: %s in %s, title %08X, sha1 %s%s", IMAGE_XBE, name.string().c_str(), title, sha.c_str(),
              match ? ", accepted by title ID" : ", wrong title or invalid XBE");
         if (!match) return false;
+        if (const std::string layout = XbeLayout(xbe); layout != kLayout) {
+            LOGE("game: another build of the game (layout %s, needed %s): this program holds the code of the Europe (En,Fr) "
+                 "one and cannot run it", layout.c_str(), kLayout);
+            g_other_build = true;
+            return false;
+        }
         game = {assets, std::move(xbe)};
         kernel::MountDisc(std::move(disc));
         return true;

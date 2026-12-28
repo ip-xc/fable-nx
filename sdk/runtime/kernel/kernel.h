@@ -114,6 +114,10 @@ inline uint32_t CallGuest(X86Context& ctx, uint32_t fn, std::initializer_list<ui
 using FilePatch = bool (*)(const std::string& path, std::vector<uint8_t>& data);
 void PatchFile(const char* end, FilePatch patch);
 
+// XC_LANGUAGE, the language of the Xbox dashboard, set before Boot: 1 English, 2 Japanese, 3 German, 4 French,
+// 5 Spanish, 6 Italian, 7 Korean, 8 Chinese, 9 Portuguese
+extern std::atomic<uint32_t> g_language;
+
 // objects
 enum class ObjType : uint8_t { Event, Semaphore, Mutant, Timer, Thread, File, SymLink, Device, Queue, Other };
 

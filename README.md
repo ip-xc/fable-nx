@@ -169,6 +169,11 @@ sdmc:/switch/fable/game/Media/...          <- from your disc
 - **Copy your game files once.** The port needs `default.xbe` and the folders of **your own disc** in `game/`. Updates
   of the port only replace `fable.nro`. If the files are missing, the port says so at start and names the folder. They
   are only read, never changed.
+- **Languages:** the game takes the language of the console if your disc has it (`Data/lang`), else English. To pick one,
+  set `language = "french"` (or `english`, `german`, `spanish`, `italian`, ...) in `fable-settings.toml` and restart. The
+  first start in a new language takes longer. Checked on the Switch: the European disc (English, French) in French and
+  the German disc (English, German) in German. Other discs run if their program is the same build, otherwise the port says
+  at start that it cannot run them.
 - An `.iso` of the disc in `game/` is meant to work as well, but is not tested with Fable yet. FAT32 cards hold files up
   to 4 GB only.
 - Start it in **title mode**: hold **R** while starting any installed game, then pick Fable in the homebrew menu.

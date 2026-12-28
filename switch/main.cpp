@@ -2,6 +2,7 @@
 // described by app::kGame (game/src/common/game_info.cpp). BLACK-NX-PORT's switch/main.cpp with MVP's settings
 // (xbox_720p) and title mode check, adapted for Fable: The Lost Chapters (title 4D5300D1).
 #include <switch.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +31,7 @@
 #include "gpu/backend.h"
 #include "host.h"
 #include "image_symbols.h"
+#include "kernel/disc.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -95,6 +97,74 @@ constexpr uint32_t kDefaultRenderScale = 2;
 std::atomic<uint32_t> g_render_scale{kDefaultRenderScale};
 // aspect_ratio: "stretched" (default) = the game's 4:3 picture over the whole screen, "4:3" = as on the Xbox, with bars
 std::atomic<bool> g_original_aspect{false};
+// language in the settings file: "auto" (default) = the console's, or a name of kLanguages. The number is the Xbox's
+// (XC_LANGUAGE)
+struct Language {
+    const char* key;
+    uint32_t code;
+};
+constexpr Language kLanguages[] = {{"english", 1}, {"japanese", 2}, {"german", 3}, {"french", 4}, {"spanish", 5},
+                                   {"italian", 6}, {"korean", 7}, {"chinese", 8}, {"portuguese", 9}};
+std::string g_language = "auto";
+
+uint32_t ConsoleLanguage();
+
+// FABLE: the game takes the console's language if Data\\lang has its folder, else English. A disc without English needs
+// one it has: the wanted one, then English, then the first there is.
+void SetLanguageFor(const app::GameFiles& game) {
+    static constexpr const char* kFolders[] = {"English", "Japanese", "German", "French", "Spanish", "Italian", "Korean",
+                                               "Chinese"};
+    auto has = [&](uint32_t code) {
+        if (code < 1 || code > std::size(kFolders)) return false;
+        const char* folder = kFolders[code - 1];
+        if (const kernel::Disc* disc = kernel::MountedDisc()) {
+            const kernel::Disc::Entry* e = disc->Find(std::string("Data\\lang\\") + folder);
+            return e && e->dir;
+        }
+        struct stat st;
+        return !::stat((game.dir / "Data" / "lang" / folder).c_str(), &st) && S_ISDIR(st.st_mode);
+    };
+    uint32_t wanted = 0;
+    for (const Language& l : kLanguages)
+        if (g_language == l.key) wanted = l.code;
+    if (!wanted) wanted = ConsoleLanguage();
+    uint32_t code = wanted;
+    if (!has(code)) code = 1;
+    for (uint32_t c = 1; !has(code) && c <= std::size(kFolders); c++)
+        if (has(c)) code = c;
+    kernel::g_language = code;
+    std::string there;
+    for (uint32_t c = 1; c <= std::size(kFolders); c++)
+        if (has(c)) there += std::string(" ") + kFolders[c - 1];
+    LOGR("Language: %s (setting \"%s\", wanted %u), on the disc:%s", kFolders[code - 1], g_language.c_str(), wanted,
+         there.empty() ? " none" : there.c_str());
+}
+
+uint32_t ConsoleLanguage() {
+    u64 code = 0;
+    SetLanguage language = SetLanguage_ENUS;
+    if (R_FAILED(setInitialize())) return 1;
+    const bool ok = R_SUCCEEDED(setGetSystemLanguage(&code)) && R_SUCCEEDED(setMakeLanguage(code, &language));
+    setExit();
+    if (!ok) return 1;
+    switch (language) {
+        case SetLanguage_JA: return 2;
+        case SetLanguage_DE: return 3;
+        case SetLanguage_FR:
+        case SetLanguage_FRCA: return 4;
+        case SetLanguage_ES:
+        case SetLanguage_ES419: return 5;
+        case SetLanguage_IT: return 6;
+        case SetLanguage_KO: return 7;
+        case SetLanguage_ZHCN:
+        case SetLanguage_ZHTW:
+        case SetLanguage_ZHHANS:
+        case SetLanguage_ZHHANT: return 8;
+        case SetLanguage_PT:
+        case SetLanguage_PTBR: return 9;
+        default: return 1;
+    }
+}
 // what the settings file says of the options that only a restart changes; the running values are set in Load()
 bool g_file_geometry_cache = true, g_file_track_state = true, g_file_vsc_push = true;
 }  // namespace
@@ -164,6 +234,7 @@ toml::table Table() {
     // display_mode, width and height mean nothing on the Switch: the screen's size is the output
     toml::table t{{"render_scale", int64_t(g_render_scale.load())},
                   {"aspect_ratio", g_original_aspect ? "4:3" : "stretched"},
+                  {"language", g_language},
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
                   {"xbox_720p", s.xbox_720p},
@@ -231,6 +302,7 @@ void Load() {
         return;
     }
     g_render_scale = std::clamp<uint32_t>(t["render_scale"].value_or(kDefaultRenderScale), 1, 2);
+    g_language = t["language"].value_or(g_language);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
     s.xbox_720p = t["xbox_720p"].value_or(s.xbox_720p);
@@ -475,12 +547,17 @@ int main(int, char**) {
 
     app::GameFiles game;
     if (!app::FindGame(game)) {
+        if (app::OtherBuildFound())
+            Fatal("Fable: this default.xbe is another build of the game than the one this program was made from, so it "
+                  "cannot run it. Needed: Fable - The Lost Chapters (Europe) (En,Fr). Details are in the log.");
+        else
         Fatal("Fable: game files not found (title ID 4D5300D1). Copy default.xbe with its folders, or the .iso, "
               "to sdmc:/switch/fable/game.");
         appletUnlockExit();
         return 1;
     }
 
+    SetLanguageFor(game);
     LOGI("app: ImGui");
     InitUi();
     LOGI("app: controllers");
