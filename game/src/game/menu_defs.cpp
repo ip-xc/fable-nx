@@ -464,7 +464,7 @@ struct Builder {
     // the pages' rows, the first at x, y
     std::vector<uint32_t> Performance(float x, float y) {
         std::vector<uint32_t> on_off{defs.Find("UI_TEXT_OFF"), defs.Find("UI_TEXT_ON")};
-        std::vector<uint32_t> scale{Text("UI_TEXT_OFF", "Native"), Text("UI_TEXT_OFF", "2x")};
+        std::vector<uint32_t> scale{Text("UI_TEXT_OFF", "1x (480p)"), Text("UI_TEXT_OFF", "1.5x (720p)"), Text("UI_TEXT_OFF", "2x (960p)")};
         std::vector<uint32_t> rate{Text("UI_TEXT_OFF", "30 FPS"), Text("UI_TEXT_OFF", "60 FPS")};
         constexpr float kRow = 25;  // eight rows where the game's own pages have six, 30 apart
         return {Choice("Resolution", kRenderScale, x, y, scale, true),
@@ -508,7 +508,7 @@ struct Builder {
 };
 
 constexpr const char* kRestartNote = "* Restart the game to apply";
-constexpr const char* kScaleNote = "Native = 640x480 (Xbox), 2x = 1280x960";
+constexpr const char* kScaleNote = "480p = 640x480, 720p = 1280x720, 960p = 1280x960";
 constexpr const char* kStretchedNote = "Stretched: fills the whole screen";
 constexpr const char* kOriginalNote = "4:3: original Xbox picture, black bars at the sides";
 constexpr const char* kFrameGenNote = "Frame Generation: 30 to 60 FPS, needs Lossless.dll";

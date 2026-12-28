@@ -629,7 +629,7 @@ private:
     Target* draw_rt_ = nullptr;
     Target* draw_ds_ = nullptr;
     uint32_t guest_w_ = 640, guest_h_ = 480;
-    float scale_ = 1.0f;
+    float scale_x_ = 1.0f, scale_y_ = 1.0f;  // host pixels per console pixel
     Assembled asm_;
     std::unordered_map<uint32_t, Late> late_;
     std::mutex late_lock_;
@@ -1363,8 +1363,8 @@ Target* DekoBackend::EnsureTarget(const Surface& s, bool depth) {
     t.depth = depth;
     t.gw = gw;
     t.gh = gh;
-    t.w = std::max(1u, uint32_t(std::lround(gw * scale_)));
-    t.h = std::max(1u, uint32_t(std::lround(gh * scale_)));
+    t.w = std::max(1u, uint32_t(std::lround(gw * scale_x_)));
+    t.h = std::max(1u, uint32_t(std::lround(gh * scale_y_)));
     if (!CreateImage(t.img, depth ? kDepthFormat : kBgra, t.w, t.h, 1, 1, 1, true)) {
         LOGE("deko3d: no %ux%u target", t.w, t.h);
         return nullptr;
@@ -1543,7 +1543,7 @@ bool DekoBackend::Shrink(Image& src, uint32_t w, uint32_t h, Image& down, uint32
 Image* DekoBackend::CopySource(Target& t, Image& down) {
     if (t.depth) return nullptr;
     if (t.w != t.gw || t.h != t.gh) {
-        uint32_t taps = uint32_t(std::ceil(float(t.w) / t.gw - 1e-3f));
+        uint32_t taps = uint32_t(std::ceil(std::max(float(t.w) / t.gw, float(t.h) / t.gh) - 1e-3f));
         return Shrink(t.img, t.gw, t.gh, down, std::max(taps, 1u)) ? &down : nullptr;
     }
     return &t.img;
@@ -1611,7 +1611,7 @@ uint32_t DekoBackend::BindTargetTexture(const State& s, int stage, const Texture
     }
     info.kind = kTex2D;
     Target* rt = draw_rt_;
-    float k = float(t.w) / (t.gw * stages.k[stage]);
+    float k = std::max(float(t.w) / t.gw, float(t.h) / t.gh) / stages.k[stage];
     bool blur = rt && t.gw < guest_w_ && rt->gw < guest_w_;
     if (!t.depth && box && k > kUpscaledMin && rt && rt != &t && (blur || t.gw > rt->gw || t.gh > rt->gh)) {
         stages.wide[stage] = k;
@@ -1967,7 +1967,7 @@ void DekoBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t c
     FillSurfaceConstants(s, size, c);
     if (a.topology == Topology::Points) {
         const Target* pt = draw_rt_ ? draw_rt_ : draw_ds_;
-        c.surf[3] = pt && pt->gw ? float(pt->w) / float(pt->gw) : 1.0f;
+        c.surf[3] = pt && pt->gw ? std::min(float(pt->w) / float(pt->gw), float(pt->h) / float(pt->gh)) : 1.0f;
     }
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
@@ -2164,24 +2164,24 @@ void DekoBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, u
     DkImageView sv, dv;
     View(src_t->img, sv, true);
     View(dst_t->img, dv, true);
-    float dst_scale = float(dst_t->w) / dst_t->gw;
+    float dst_sx = float(dst_t->w) / dst_t->gw, dst_sy = float(dst_t->h) / dst_t->gh;
     bool listed = count && src_rects;
     uint32_t n = listed ? count : 1;
     for (uint32_t i = 0; i < n; i++) {
         uint32_t l = 0, t = 0, r = std::min(src_t->w, dst_t->w), b = std::min(src_t->h, dst_t->h), dx = 0, dy = 0;
         if (listed) {
             GuestRect g = ReadGuestRect(src_rects, i);
-            l = ScaleUnsigned(g.left, dst_scale);
-            t = ScaleUnsigned(g.top, dst_scale);
-            r = std::min(ScaleUnsigned(g.right, dst_scale), src_t->w);
-            b = std::min(ScaleUnsigned(g.bottom, dst_scale), src_t->h);
+            l = ScaleUnsigned(g.left, dst_sx);
+            t = ScaleUnsigned(g.top, dst_sy);
+            r = std::min(ScaleUnsigned(g.right, dst_sx), src_t->w);
+            b = std::min(ScaleUnsigned(g.bottom, dst_sy), src_t->h);
             dx = l;
             dy = t;
             if (dst_points) {
                 int32_t px, py;
                 ReadGuestPoint(dst_points, i, px, py);
-                dx = ScaleUnsigned(px, dst_scale);
-                dy = ScaleUnsigned(py, dst_scale);
+                dx = ScaleUnsigned(px, dst_sx);
+                dy = ScaleUnsigned(py, dst_sy);
             }
         }
         if (r <= l || b <= t || dx >= dst_t->w || dy >= dst_t->h) continue;
@@ -2508,16 +2508,17 @@ void DekoBackend::ReleaseOldTextures() {
 }
 
 void DekoBackend::ApplySettings() {
-    float want = app::RenderScale(guest_h_);
-    if (std::fabs(want - scale_) <= 1e-4f) return;
+    const host::Scale want = host::RenderScale();
+    if (std::fabs(want.x - scale_x_) <= 1e-4f && std::fabs(want.y - scale_y_) <= 1e-4f) return;
     for (auto& [key, t] : targets_) {
         Retire(t.img);
         Retire(t.fb);
     }
     targets_.clear();
     draw_rt_ = draw_ds_ = nullptr;
-    scale_ = want;
-    LOGI("deko3d: render scale %.3f", scale_);
+    scale_x_ = want.x;
+    scale_y_ = want.y;
+    LOGI("deko3d: render scale %.3f x %.3f", scale_x_, scale_y_);
 }
 
 // MVP05: the F12 capture (the pad script's SHOT): the frame at the game's size, as vulkan.cpp's but without the gamma
@@ -2658,8 +2659,8 @@ void DekoBackend::LogPerf() {
     double gpu_ms = gpu_works_ ? double(gpu_ns_) / 1e6 / n : -1;
     double draws = double(gpu::g_perf_draws.exchange(0)) / n, waits = double(gpu::g_perf_waits.exchange(0)) / n;
     gpu_ns_ = gpu_works_ = 0;
-    LOGR("perf: %.1f fps, screen %ux%u, guest %ux%u, render scale %.3f (deko3d)", n / secs, swap_w_, swap_h_, guest_w_,
-         guest_h_, scale_);
+    LOGR("perf: %.1f fps, screen %ux%u, guest %ux%u, render scale %.3f x %.3f (deko3d)", n / secs, swap_w_, swap_h_, guest_w_,
+         guest_h_, scale_x_, scale_y_);
     if (!frame_times_.empty()) {
         std::sort(frame_times_.begin(), frame_times_.end());
         auto at = [&](double part) { return frame_times_[size_t(part * double(frame_times_.size() - 1))]; };

@@ -92,9 +92,13 @@ std::atomic<bool> g_frame_generation{false}, g_frame_generation_runs{false};
 bool g_profile = false;
 // fps_counter: the FPS and frame time counter at the top is on at start
 bool g_fps_counter = false;
-// render_scale: the internal resolution as a multiple of the Xbox's 640x480 (1 = native, 2 = 1280x960), docked or not
-constexpr uint32_t kDefaultRenderScale = 2;
-std::atomic<uint32_t> g_render_scale{kDefaultRenderScale};
+// render_scale: the internal resolution, docked or not, in the menu's order: 1 = 480p (the Xbox's 640x480), 1.5 = 720p
+// (1280x720, one to one on the handheld's screen; 960x720 in 4:3) and 2 = 960p (1280x960)
+constexpr double kScales[] = {1, 1.5, 2};
+constexpr uint32_t k480p = 0, k720p = 1, k960p = 2;
+std::atomic<uint32_t> g_resolution{k960p};
+
+uint32_t ResolutionOf(double scale) { return scale < 1.25 ? k480p : scale < 1.75 ? k720p : k960p; }
 // aspect_ratio: "stretched" (default) = the game's 4:3 picture over the whole screen, "4:3" = as on the Xbox, with bars
 std::atomic<bool> g_original_aspect{false};
 // language in the settings file: "auto" (default) = the console's, or a name of kLanguages. The number is the Xbox's
@@ -171,6 +175,13 @@ bool g_file_geometry_cache = true, g_file_track_state = true, g_file_vsc_push = 
 
 namespace host {
 bool OriginalAspect() { return g_original_aspect; }
+Scale RenderScale() {
+    switch (g_resolution) {
+        case k480p: return {1.0f, 1.0f};
+        case k720p: return {g_original_aspect ? 1.5f : 2.0f, 1.5f};
+        default: return {2.0f, 2.0f};
+    }
+}
 bool ButtonsByName() { return g_buttons_by_name; }
 bool UseDeko3d() { return g_renderer == "deko3d"; }
 bool DekoCachedUpload() { return g_dk_cached_upload; }
@@ -184,7 +195,7 @@ bool Zcull() { return g_zcull; }
 
 uint32_t MenuGet(uint32_t action) {
     switch (action) {
-        case fable_menu::kRenderScale: return g_render_scale - 1;
+        case fable_menu::kRenderScale: return g_resolution;
         case fable_menu::kDrawCopy: return gpu::g_draw_copy;
         case fable_menu::kReuseConstants: return gpu::g_reuse_constants;
         case fable_menu::kGeometryCache: return g_file_geometry_cache;
@@ -201,7 +212,7 @@ uint32_t MenuGet(uint32_t action) {
 
 void MenuSet(uint32_t action, uint32_t value) {
     switch (action) {
-        case fable_menu::kRenderScale: g_render_scale = value ? 2 : 1; break;
+        case fable_menu::kRenderScale: g_resolution = std::min(value, k960p); break;
         case fable_menu::kDrawCopy: gpu::g_draw_copy = value != 0; break;
         case fable_menu::kReuseConstants: gpu::g_reuse_constants = value != 0; break;
         case fable_menu::kGeometryCache: g_file_geometry_cache = value != 0; break;
@@ -217,7 +228,7 @@ void MenuSet(uint32_t action, uint32_t value) {
 
 // the defaults of app::DefaultSettings: 2x, 30 fps, all others on
 void MenuReset(uint32_t action) {
-    MenuSet(action, action == fable_menu::kRenderScale ? kDefaultRenderScale - 1 : action != fable_menu::kFramerate);
+    MenuSet(action, action == fable_menu::kRenderScale ? k960p : action != fable_menu::kFramerate);
 }
 
 void MenuSave() { app::Save(); }
@@ -232,7 +243,7 @@ std::filesystem::path File() { return ExeDir() / kGame.settings; }
 toml::table Table() {
     const Settings& s = Get();
     // display_mode, width and height mean nothing on the Switch: the screen's size is the output
-    toml::table t{{"render_scale", int64_t(g_render_scale.load())},
+    toml::table t{{"render_scale", kScales[g_resolution]},
                   {"aspect_ratio", g_original_aspect ? "4:3" : "stretched"},
                   {"language", g_language},
                   {"fps_cap", int64_t(s.fps_cap)},
@@ -301,7 +312,7 @@ void Load() {
     } catch (...) {
         return;
     }
-    g_render_scale = std::clamp<uint32_t>(t["render_scale"].value_or(kDefaultRenderScale), 1, 2);
+    g_resolution = ResolutionOf(t["render_scale"].value_or(kScales[k960p]));
     g_language = t["language"].value_or(g_language);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
@@ -381,7 +392,7 @@ bool Widescreen() {
     return m.width * 2 >= m.height * 3;  // 3:2 or wider
 }
 
-float RenderScale(uint32_t) { return float(g_render_scale.load()); }
+float RenderScale(uint32_t) { return host::RenderScale().y; }
 
 std::filesystem::path ExeDir() { return std::filesystem::path(g_dir); }
 

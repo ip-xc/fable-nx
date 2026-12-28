@@ -740,7 +740,7 @@ private:
     Target* draw_rt_ = nullptr;
     Target* draw_ds_ = nullptr;
     uint32_t guest_w_ = 640, guest_h_ = 480;
-    float scale_ = 1.0f;
+    float scale_x_ = 1.0f, scale_y_ = 1.0f;  // host pixels per console pixel
     Assembled asm_;
     std::unordered_map<uint32_t, Late> late_;
     std::mutex late_lock_;
@@ -779,9 +779,11 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     LOGI("vulkan: imgui");
     Begin();
     ui_ = InitUi();
-    scale_ = app::RenderScale(guest_h_);
-    LOGI("vulkan: %ux%u guest, %ux%u screen, render scale %.3f", width, height, swap_extent_.width,
-         swap_extent_.height, scale_);
+    const host::Scale scale = host::RenderScale();
+    scale_x_ = scale.x;
+    scale_y_ = scale.y;
+    LOGI("vulkan: %ux%u guest, %ux%u screen, render scale %.3f x %.3f", width, height, swap_extent_.width,
+         swap_extent_.height, scale_x_, scale_y_);
     return true;
 }
 
@@ -2027,8 +2029,8 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth) {
     t.depth = depth;
     t.gw = gw;
     t.gh = gh;
-    t.w = std::max(1u, uint32_t(std::lround(gw * scale_)));
-    t.h = std::max(1u, uint32_t(std::lround(gh * scale_)));
+    t.w = std::max(1u, uint32_t(std::lround(gw * scale_x_)));
+    t.h = std::max(1u, uint32_t(std::lround(gh * scale_y_)));
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                               (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     if (!CreateImage(t.img, depth ? depth_fmt_ : kBgra, t.w, t.h, 1, 1, 1, usage, VK_IMAGE_VIEW_TYPE_2D)) {
@@ -2174,7 +2176,7 @@ bool VulkanBackend::Shrink(Image& src, uint32_t w, uint32_t h, Image& down, uint
 Image* VulkanBackend::CopySource(Target& t, Image& down) {
     if (t.depth) return nullptr;
     if (t.w != t.gw || t.h != t.gh) {
-        uint32_t taps = uint32_t(std::ceil(float(t.w) / t.gw - 1e-3f));
+        uint32_t taps = uint32_t(std::ceil(std::max(float(t.w) / t.gw, float(t.h) / t.gh) - 1e-3f));
         return Shrink(t.img, t.gw, t.gh, down, std::max(taps, 1u)) ? &down : nullptr;
     }
     Transition(t.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2243,7 +2245,7 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     }
     info.kind = kTex2D;
     Target* rt = draw_rt_;
-    float k = float(t.w) / (t.gw * stages.k[stage]);
+    float k = std::max(float(t.w) / t.gw, float(t.h) / t.gh) / stages.k[stage];
     bool blur = rt && t.gw < guest_w_ && rt->gw < guest_w_;
     if (!t.depth && box && k > kUpscaledMin && rt && rt != &t && (blur || t.gw > rt->gw || t.gh > rt->gh)) {
         stages.wide[stage] = k;
@@ -2479,7 +2481,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // MVP05: a point list is flagged in surf.w with the target's scale (d3d12.cpp PointScale)
     if (a.topology == Topology::Points) {
         const Target* pt = draw_rt_ ? draw_rt_ : draw_ds_;
-        c.surf[3] = pt && pt->gw ? float(pt->w) / float(pt->gw) : 1.0f;
+        c.surf[3] = pt && pt->gw ? std::min(float(pt->w) / float(pt->gw), float(pt->h) / float(pt->gh)) : 1.0f;
     }
     FillFogConstants(s, sh.prog, c);
     FillCombinerConstants(s, c);
@@ -2617,7 +2619,7 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
     if (!dst_t || !src_t || src_t == dst_t) return;
     Transition(src_t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     Transition(dst_t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    float dst_scale = float(dst_t->w) / dst_t->gw;
+    float dst_sx = float(dst_t->w) / dst_t->gw, dst_sy = float(dst_t->h) / dst_t->gh;
     bool listed = count && src_rects;
     uint32_t n = listed ? count : 1;
     std::vector<VkImageCopy> regions;
@@ -2625,17 +2627,17 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
         uint32_t l = 0, t = 0, r = std::min(src_t->w, dst_t->w), b = std::min(src_t->h, dst_t->h), dx = 0, dy = 0;
         if (listed) {
             GuestRect g = ReadGuestRect(src_rects, i);
-            l = ScaleUnsigned(g.left, dst_scale);
-            t = ScaleUnsigned(g.top, dst_scale);
-            r = std::min(ScaleUnsigned(g.right, dst_scale), src_t->w);
-            b = std::min(ScaleUnsigned(g.bottom, dst_scale), src_t->h);
+            l = ScaleUnsigned(g.left, dst_sx);
+            t = ScaleUnsigned(g.top, dst_sy);
+            r = std::min(ScaleUnsigned(g.right, dst_sx), src_t->w);
+            b = std::min(ScaleUnsigned(g.bottom, dst_sy), src_t->h);
             dx = l;
             dy = t;
             if (dst_points) {
                 int32_t px, py;
                 ReadGuestPoint(dst_points, i, px, py);
-                dx = ScaleUnsigned(px, dst_scale);
-                dy = ScaleUnsigned(py, dst_scale);
+                dx = ScaleUnsigned(px, dst_sx);
+                dy = ScaleUnsigned(py, dst_sy);
             }
         }
         if (r <= l || b <= t || dx >= dst_t->w || dy >= dst_t->h) continue;
@@ -2964,8 +2966,8 @@ void VulkanBackend::ReleaseOldTextures() {
 }
 
 void VulkanBackend::ApplySettings() {
-    float want = app::RenderScale(guest_h_);
-    if (std::fabs(want - scale_) <= 1e-4f) return;
+    const host::Scale want = host::RenderScale();
+    if (std::fabs(want.x - scale_x_) <= 1e-4f && std::fabs(want.y - scale_y_) <= 1e-4f) return;
     Submit(true, false);
     for (auto& [key, t] : targets_) {
         Retire(t.img);
@@ -2973,8 +2975,9 @@ void VulkanBackend::ApplySettings() {
     }
     targets_.clear();
     draw_rt_ = draw_ds_ = nullptr;
-    scale_ = want;
-    LOGI("vulkan: render scale %.3f", scale_);
+    scale_x_ = want.x;
+    scale_y_ = want.y;
+    LOGI("vulkan: render scale %.3f x %.3f", scale_x_, scale_y_);
 }
 
 void VulkanBackend::SavePipelineCache() {
@@ -3078,8 +3081,8 @@ void VulkanBackend::Present(const Surface& front) {
         double gpu_ms = gpu_buffers_ ? double(gpu_ns_) / 1e6 / n : -1;
         double draws = double(gpu::g_perf_draws.exchange(0)) / n, waits = double(gpu::g_perf_waits.exchange(0)) / n;
         gpu_ns_ = gpu_buffers_ = 0;
-        LOGR("perf: %.1f fps, screen %ux%u, guest %ux%u, render scale %.3f", n / secs, swap_extent_.width,
-             swap_extent_.height, guest_w_, guest_h_, scale_);
+        LOGR("perf: %.1f fps, screen %ux%u, guest %ux%u, render scale %.3f x %.3f", n / secs, swap_extent_.width,
+             swap_extent_.height, guest_w_, guest_h_, scale_x_, scale_y_);
         LOGR("perf: ms a frame: rec %.2f, wait %.2f (%.2f/%.2f/%.2f/%.2f/%.2f/%.2f), rt %.2f, gpu %.2f, idle %.2f; "
              "%.0f draws, %.0f waits a frame", rec, wait, kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], rt,
              gpu_ms, idle, draws, waits);

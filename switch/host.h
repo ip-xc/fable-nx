@@ -20,6 +20,11 @@ void WindowPixels(int& w, int& h);
 bool ButtonsByName();
 // aspect_ratio: the picture in 4:3 with bars instead of over the whole screen
 bool OriginalAspect();
+// the internal resolution: host pixels per console pixel (640x480), apart across and down
+struct Scale {
+    float x, y;
+};
+Scale RenderScale();
 // the renderer setting: deko3d (dk_*.cpp, deko.cpp) instead of Vulkan on NVK (vulkan.cpp)
 bool UseDeko3d();
 // deko3d: vertices and constants written to CPU cached memory, cleaned before each submit

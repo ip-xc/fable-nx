@@ -2,7 +2,8 @@
 # If you delete it, the game uses these same defaults. Details on the performance options: GRAPHICSMODS.md.
 # Most of this is also in the game: Switch Settings. Saving there writes this file anew, without comments.
 
-# Internal resolution: 1 = the Xbox's own (640x480), 2 = double (1280x960). The same docked and handheld.
+# Internal resolution, the same docked and handheld: 1 = 480p, the Xbox's own (640x480), 1.5 = 720p (1280x720, the
+# handheld screen's own; 960x720 with aspect_ratio = "4:3"), 2 = 960p (1280x960).
 render_scale = 2
 
 # Shape of the picture: "stretched" = over the whole screen, "4:3" = as on the Xbox, with black bars at the sides.

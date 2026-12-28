@@ -35,6 +35,17 @@ The table above is the state before sections 16 to 21. After them, same places, 
 
 At 2x the GPU is now the limit in places such as the tavern (22.5 ms a frame allow about 44 fps).
 
+**720p** (`render_scale = 1.5`, 28.12.2026, tavern, limit 60, about 1,200 draws; all from one run, switched in the pause menu):
+
+| Drawn at | Scale across x down | fps | Frame times (median / 99 %) | GPU |
+|---|---|---|---|---|
+| 640x480 | 1 x 1 | 43.6 to 44.5 | 20.8 / 30 ms | 6.3 ms |
+| 960x720 (`aspect_ratio = "4:3"`) | 1.5 x 1.5 | 43.8 | 21.2 / 30 ms | 12.7 ms |
+| 1280x720 | 2 x 1.5 | 42.9 to 43.1 | 21.4 / 30 ms | 17.7 ms |
+| 1280x960 | 2 x 2 | 41.1 to 41.2 | 22.2 / 32 ms | 22.6 ms |
+
+Across and down have a scale of their own (`host::RenderScale`), so the picture meets the handheld's pixels one to one.
+
 Before sections 9 to 13: 30 fps at Native (GPU 12.5 ms) and 19.5 to 19.8 fps at 2x (GPU 49 ms). Without a lock the title
 thread is the limit now (about 29 ms a frame, spread over thousands of small game functions).
 
