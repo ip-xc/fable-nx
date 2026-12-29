@@ -328,3 +328,60 @@ at = 0x455649  # table at 008A70E4 (.rdata)
 
 [[function]]
 at = 0x532520  # table at 0088CAEC (.rdata)
+
+# by hand 2026-12-29: creator functions whose address is only stored by code
+[[function]]
+at = 0x22435D  # stored at 0x230F8F
+
+[[function]]
+at = 0x6DFAA1  # stored at 0x6D679C
+
+# by hand 2026-12-29: the last function of its code section, a deleting destructor only its vtable points to. A generator
+# built before the fix in main.cpp (section ends) translates these with a trap in place of the final "ret 4".
+[[function]]
+at = 0x6AC075  # vtable at 8D9628
+
+[[function]]
+at = 0x6B76AD  # vtable at 8DB5D4
+
+[[function]]
+at = 0x70983E  # vtable at 8DFB1C
+
+[[function]]
+at = 0x70A0F9  # vtable at 8E0938
+
+[[function]]
+at = 0x71AEAD  # vtable at 8E16E4, crash after the guild's final trial
+
+[[function]]
+at = 0x737095  # vtable at 8E3660
+
+[[function]]
+at = 0x766F85  # vtable at 8E7068
+
+[[function]]
+at = 0x771A3B  # vtable at 8E7B10
+
+[[function]]
+at = 0x77B0ED  # vtable at 8E847C
+
+[[function]]
+at = 0x780AF6  # vtable at 8E88C0
+
+[[function]]
+at = 0x79BA8B  # vtable at 8EA29C
+
+[[function]]
+at = 0x79FB55  # vtable at 8EAF28
+
+[[function]]
+at = 0x7D9F59  # vtable at 8EF3BC
+
+[[function]]
+at = 0x7E01C5  # vtable at 8EFE20
+
+[[function]]
+at = 0x7F2B71  # vtable at 8F21B0
+
+[[function]]
+at = 0x827B19  # vtable at 8F6EB8

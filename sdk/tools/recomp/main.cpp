@@ -236,6 +236,15 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // The linker rounded the raw sizes down to 4. A section that ends in "ret 4" (C2 04 00) then lacks its last zero byte
+    // and the function there would be rejected, or end in a trap.
+    for (auto& s : img.sections) {
+        if (!(s.flags & xbe::kExecutable) || s.vsize <= s.rsize || s.vsize - s.rsize > 3 || s.raw + s.vsize > img.file.size()) continue;
+        bool zero = true;
+        for (uint32_t i = s.rsize; i < s.vsize; i++) zero &= img.file[s.raw + i] == 0;
+        if (zero) s.rsize = s.vsize;
+    }
+
     Analysis an(img, cfg);
     an.Run();
     if (!CheckOverrides(an)) return 1;
