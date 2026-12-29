@@ -20,10 +20,11 @@ graphics API), DirectSound and the controllers.
 |---|---|
 | Boot, intro, title menu | ✅ |
 | Loading a save, Oakvale | ✅ |
+| Going from one region to the next | ✅ on the one way tested (cliff path to the Abandoned Road). See [Loading](#loading) |
 | Pause menu, the game's own Options | ✅ |
 | **Switch Settings** in the title menu and the pause menu | ✅ (Display, Performance, Controls) |
 | Performance | On a Switch in handheld mode, in Oakvale: a steady 30 fps with the 30 FPS setting, about 42 to 44 fps with the 60 FPS setting. See [Measured on a Switch](#measured-on-a-switch) |
-| Other regions, fights, the whole story | Not tested yet |
+| All other regions, fights, the whole story | Not tested yet |
 | Xbox Live | ❌ (network is stubbed: link down) |
 | Tested on | A Switch in handheld mode (start, movies, loading, the first minutes in Oakvale) and the Eden emulator. Docked mode and long sessions are not tested yet |
 
@@ -110,7 +111,28 @@ are shown.
 - **60 fps** is reached in the menus. Quieter places are in between: 48 fps at 2x at the start of the lane into Oakvale.
 - At 30 FPS the frames are evenly spaced: 99 % of them within 34 ms. Changing scenes can still cost a single long frame.
 - A place seen for the first time can stutter for a moment while its shaders are compiled; they are kept on the SD card.
-- Not measured: docked mode, other regions, fights.
+- Not measured: docked mode, regions other than Oakvale and the two under [Loading](#loading), fights.
+
+### Loading
+
+Handheld mode, 2x, 30 FPS setting, Frame Generation on. The same save and the same button presses each time: load the
+save on the cliff path, walk to the Abandoned Road, start the quest there (29.12.2026, one run per value).
+
+| | Before | v0.4 |
+|---|---|---|
+| Loading the save, until the game runs smoothly | about 22 s | **about 13 s** |
+| ... of that, waiting for files | 10.1 s | **0.8 s** |
+| Entering the region: waiting for 97 files | 2.8 s | **0.2 s** |
+| Entering the region: loading picture waits for textures | 2.5 s | **0.7 s** |
+| Entering the region: picture stands still, first time | 1.5 s | **1.0 s** |
+| Entering the region: picture stands still, second time | 0.7 s | **0.3 s** |
+| Slowest 10 seconds around it | 14 fps | **22 fps** |
+| Standing on the Abandoned Road afterwards | 29.3 fps | 29.7 fps |
+
+"Before" is v0.3 with the crash fix of v0.4. For the first three rows it is v0.4 with only the change to the file waits
+switched off.
+
+Two loops of the game waited longer than they had to: see `game/src/game/file_wait.cpp` and `game/src/game/region_wait.cpp`.
 
 ## Building
 
