@@ -49,6 +49,12 @@ static constexpr uint64_t kNxChunk = 16ull << 20;
 static constexpr uint32_t kNxUserEager = 768u << 20;  // backed at Init in one object (see Init)
 static std::vector<uint8_t> g_nx_backed((1ull << 32) / kNxGranule, 0);
 static uint32_t g_nx_objects = 0;
+struct NxObject {
+    Handle handle;
+    uint32_t va;
+    size_t bytes;
+};
+static std::vector<NxObject> g_nx_list;
 
 static bool NxBack(uint32_t va, uint32_t size) {
     uint64_t first = va & ~(kNxChunk - 1);
@@ -78,11 +84,21 @@ static bool NxBack(uint32_t va, uint32_t size) {
         }
         std::memset(g_base + g, 0, len);
         g_nx_objects++;
+        g_nx_list.push_back({h, uint32_t(g), len});
         LOGR("memory: backed %08X+%X (code memory object %u)", uint32_t(g), uint32_t(len), g_nx_objects);
         for (uint64_t k = g; k < run; k += kNxGranule) g_nx_backed[size_t(k / kNxGranule)] = 1;
         g = run - kNxGranule;
     }
     return true;
+}
+
+void Unback() {
+    for (const NxObject& o : g_nx_list) {
+        Result rc = svcControlCodeMemory(o.handle, CodeMapOperation_UnmapOwner, g_base + o.va, o.bytes, Perm_None);
+        if (R_SUCCEEDED(rc)) rc = svcCloseHandle(o.handle);
+        if (R_FAILED(rc)) LOGE("memory: %08X+%zX could not be given back (0x%X)", o.va, o.bytes, rc);
+    }
+    g_nx_list.clear();
 }
 #endif
 

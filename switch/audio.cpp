@@ -141,4 +141,13 @@ void StopOutput() {
     if (!g_running) audrvVoiceStop(&g_drv, 0);
 }
 
+// before a restart in the same process, when no thread mixes any more
+void CloseOutput() {
+    if (!g_pool) return;
+    audrenStopAudioRenderer();
+    audrvClose(&g_drv);
+    audrenExit();
+    g_pool = nullptr;
+}
+
 }  // namespace audio

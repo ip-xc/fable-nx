@@ -424,6 +424,10 @@ private:
 class DekoBackend final : public Backend {
 public:
     ~DekoBackend() override = default;
+    void Close() {
+        swapchain_.Destroy();
+        device_.Destroy();
+    }
     bool Init(uint32_t width, uint32_t height) override;
     void Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                uint32_t stencil) override;
@@ -2723,7 +2727,19 @@ void DekoBackend::LogPerf() {
 
 }  // namespace
 
-std::unique_ptr<Backend> CreateDekoBackend() { return std::make_unique<DekoBackend>(); }
+static DekoBackend* g_backend_made = nullptr;
+std::unique_ptr<Backend> CreateDekoBackend() {
+    auto backend = std::make_unique<DekoBackend>();
+    g_backend_made = backend.get();
+    return backend;
+}
+
+// before a restart in the same process, after StopRendering and when no other thread runs: the window's buffers, the
+// queue and the device. The memory blocks go with the driver's session
+void CloseRendering() {
+    if (g_backend_made) g_backend_made->Close();
+    g_backend_made = nullptr;
+}
 
 void StopRendering() {
     std::lock_guard lock(g_gate);

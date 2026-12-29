@@ -19,7 +19,9 @@ graphics API), DirectSound and the controllers.
 | Area | State |
 |---|---|
 | Boot, intro, title menu | ✅ |
-| Loading a save, Oakvale | ✅ |
+| Loading a save from the title menu, Oakvale | ✅ |
+| Saving by hand, loading a save from the pause menu | ✅ (since v0.4.1). The screen stays black for a few seconds, see [How it works](#how-it-works) |
+| The hero's skin and face | ✅ (since v0.4.1, black before) |
 | Going from one region to the next | ✅ on the one way tested (cliff path to the Abandoned Road). See [Loading](#loading) |
 | Pause menu, the game's own Options | ✅ |
 | **Switch Settings** in the title menu and the pause menu | ✅ (Display, Performance, Controls) |
@@ -61,6 +63,11 @@ back from the push buffer. The title thread records every draw for a **render th
 - **Resources:** textures are swizzled and uploaded, render targets and depth buffers become deko3d images.
 - **Drawing:** command lists are recorded into deko3d command buffers, three frames in flight, and presented
   through a deko3d swapchain.
+
+**Loading a save from the pause menu** restarts the console on the Xbox: Fable leaves a note for itself and launches its
+own image again. `switch/relaunch.cpp` does the same through the homebrew loader: it ends every thread, gives all memory
+back and has the loader run `fable.nro` again. With a loader that cannot do that, the game closes, and the save is loaded
+the next time you start it.
 
 **DirectSound** is mixed in software (Xbox ADPCM, streams, mix bins) and played through libnx's audio renderer.
 XMV videos and the WMA decoder run as recompiled game code; the color conversion of the videos is rewritten for ARM (NEON).

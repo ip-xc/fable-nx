@@ -178,6 +178,13 @@ namespace host {
 
 void OverlaysEnable(bool on) { g_enabled = on; }
 
+void OverlaysExit() {
+    if (g_page) shmemClose(&g_shm);
+    g_page = nullptr;
+    g_fps = nullptr;
+    g_nxrt = nullptr;
+}
+
 void OverlaysInit() {
     if (!g_enabled) return;
     std::lock_guard lock(g_lock);

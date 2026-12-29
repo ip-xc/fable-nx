@@ -149,6 +149,9 @@ if(HAVE_GEN)
         file(GLOB NVK_RLIBS ${NVK_SDK}/lib/*.rlib)
         set(NVK_LIBS -Wl,--allow-multiple-definition ${NVK_SDK}/lib/libvulkan.a ${NVK_ARCHIVES} ${NVK_RLIBS})
     endif()
+    # relaunch.cpp: every thread and every wait of the program goes through it
+    target_link_options(fable PRIVATE -Wl,--wrap=threadCreate -Wl,--wrap=threadClose -Wl,--wrap=svcSleepThread
+        -Wl,--wrap=svcWaitProcessWideKeyAtomic -Wl,--wrap=svcWaitSynchronization)
     target_link_libraries(fable PRIVATE
         tomlplusplus::tomlplusplus glslang glslang-default-resource-limits lsfg uamlib spirv_cross_glsl deko3d
         -Wl,--start-group

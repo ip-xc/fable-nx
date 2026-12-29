@@ -65,6 +65,11 @@ void OverlaysInit();                                       // main thread, befor
 void OverlaysFrame(uint32_t width, uint32_t height);       // each present
 void OverlaysSecond(double fps, double fps_avg);           // once a second
 bool OverlaysDocked(bool real);                            // the mode to obey
+void OverlaysExit();                                       // before a restart, when no other thread runs
+// a restart in the same process, which the title asks for to load a save (relaunch.cpp)
+void SetSelf(const char* path);  // main thread, first of all: the NRO's own path as the loader gave it
+bool RelaunchWanted();
+[[noreturn]] void RelaunchNow();  // main thread
 
 }  // namespace host
 

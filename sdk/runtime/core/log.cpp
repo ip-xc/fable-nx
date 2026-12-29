@@ -126,4 +126,11 @@ void Write(Level lv, const char* fmt, ...) {
 
 void Flush() { Drain(); }
 
+void Close() {
+    Drain();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_file) std::fclose(g_file);
+    g_file = nullptr;
+}
+
 }  // namespace logx

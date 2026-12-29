@@ -515,7 +515,8 @@ void Fatal(const char* text) {
 
 }  // namespace
 
-int main(int, char**) {
+int main(int argc, char** argv) {
+    host::SetSelf(argc > 0 ? argv[0] : nullptr);
     // an uncaught C++ exception or std::abort ends the process without a CPU exception: say so in the log first
     std::set_terminate([] {
         try {
@@ -538,7 +539,10 @@ int main(int, char**) {
     // what the driver prints goes to stderr: a file beside the logs, written as it comes
     std::freopen((g_dir + "/logs/stderr.log").c_str(), "w", stderr);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
-    logx::Init((app::ExeDir() / "logs").string(), app::kGame.log);
+    // the title restarted itself (relaunch.cpp): the log goes on
+    struct stat launch;
+    const bool again = !::stat((g_dir + "/hdd/launch.bin").c_str(), &launch);
+    logx::Init((app::ExeDir() / "logs").string(), app::kGame.log, again);
     app::Load();
     if (app::kGame.init) app::kGame.init();
     host::OverlaysEnable(g_saltynx);
@@ -585,6 +589,7 @@ int main(int, char**) {
     // the applet's messages (HOME, docking, exit) on this thread; the game runs on its own
     auto alive = std::chrono::steady_clock::now();
     while (appletMainLoop()) {
+        if (host::RelaunchWanted()) host::RelaunchNow();
         // a line every 5 seconds: a log that stops with these still coming is a hang, not an exit
         if (std::chrono::steady_clock::now() - alive > std::chrono::seconds(5)) {
             alive = std::chrono::steady_clock::now();

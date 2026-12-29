@@ -13,6 +13,7 @@ enum class Level { Debug, Info, Warn, Error, Report };
 void Init(const std::string& dir, const std::string& prefix, bool append = false);
 void Write(Level lv, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 void Flush();
+void Close();  // the file, before a restart in the same process
 const std::string& Path();
 
 // XBE_VERBOSE_LOG: every level in a release build too (MVP05: the Switch port's diagnostic builds)

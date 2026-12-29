@@ -38,6 +38,8 @@ void CloseSockets();  // xdk/xnet.cpp
 
 #ifdef __SWITCH__
 extern "C" void __appExit(void);  // libnx: the services' and the applet's teardown
+extern "C" bool port_can_relaunch();  // switch/relaunch.cpp
+extern "C" [[noreturn]] void port_relaunch();
 #endif
 
 namespace kernel {
@@ -242,9 +244,12 @@ void Relaunch(const char* exe) {
     }
     std::_Exit(0);
 #elif defined(__SWITCH__)
-    // a homebrew NRO cannot start another executable: the title ends, the player starts it again
-    LOGE("relaunch: %s cannot be started on the Switch", exe);
-    std::_Exit(0);
+    // there is one image and one NRO: the loader runs it again. A loader that cannot: the title ends, and what it wanted
+    // to load is loaded when the player starts it again
+    (void)exe;
+    if (port_can_relaunch()) port_relaunch();
+    LOGE("relaunch: the loader cannot start the program again, start it by hand to go on");
+    Shutdown(0);
 #else
     char self[4096] = {};
     ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);

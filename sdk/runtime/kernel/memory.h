@@ -53,4 +53,8 @@ struct Stats {
 };
 Stats Query();
 
+#ifdef __SWITCH__
+void Unback();  // gives the memory behind the guest space back to the heap: only when no thread uses it any more
+#endif
+
 }  // namespace mem
