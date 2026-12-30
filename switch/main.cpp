@@ -369,6 +369,7 @@ void LogSystem() {
     char date[32] = {};
     std::strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
     LOGR("%ls (%s), %s, build %s (%s), Switch", kGame.title, IMAGE_XBE, date, PORT_NX_BUILD, PORT_NX_STAMP);
+    LOGR("fable-nx, author: @ip-xc (https://github.com/ip-xc/fable-nx)");
     LOGR("Path: %s", ExeDir().c_str());
     u64 total = 0, used = 0;
     svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);

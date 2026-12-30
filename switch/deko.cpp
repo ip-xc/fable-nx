@@ -62,6 +62,8 @@ bool g_stopped = false;
     if (g_stopped) return
 
 constexpr uint32_t kSlots = 3;
+constexpr uint32_t kCounts = 64, kCountsAt = 4096;  // visibility counts in the query memory, 16 bytes each
+constexpr uint64_t kNoCount = ~0ull;
 constexpr uint32_t kUploadMb = 32;   // per slot: vertices, indices, constants, texture staging
 constexpr uint32_t kUboRange = 3072;  // b0 and b1: 192 vertex constants, DrawConstants under it
 constexpr DkImageFormat kBgra = DkImageFormat_BGRA8_Unorm;
@@ -113,7 +115,8 @@ float psmain(O i) : SV_Depth { return img.SampleLevel(ps, i.uv, 0); }
 
 // the FPS counter (fps_counter in the settings, or + and - held together for 3 s): a line of up to 32 characters in a
 // 5x7 pixel font, and below it the times of the last 128 frames as bars, over a translucent box (box: its size,
-// the characters, how many of them are red at the start). Each character's 35
+// the characters, how many of them are red at the start; less than none: a faint line alone, without box and graph).
+// Each character's 35
 // pixels come in two uints (bit row * 5 + column), so the shader needs no font of its own. Sizes are pixels at 720p.
 // The parts of a vector are chosen with conditions: on the console v[i] with a calculated i always read the first ones
 // ("30 FPS" came out as "33 PP"); the emulator did it right.
@@ -137,9 +140,10 @@ float4 psmain(O i) : SV_Target {
             uint4 two = glyphs[ch >> 1];
             uint2 one = (ch & 1) != 0 ? two.zw : two.xy;
             uint w = b >= 32 ? one.y : one.x;
-            if ((w >> (b & 31)) & 1) return ch < (int)box.w ? float4(1, 0.15, 0.1, 1) : float4(1, 1, 1, 0.95);
+            if ((w >> (b & 31)) & 1) return ch < (int)box.w ? float4(1, 0.15, 0.1, 1) : float4(1, 1, 1, box.w < 0 ? 0.5 : 0.95);
         }
     }
+    if (box.w < 0) return float4(0, 0, 0, 0);
     // the graph: 128 bars of 2 pixels, the newest on the right; 48 pixels are 66.7 ms, the line is 33.3 ms (30 fps)
     int2 g = int2(q.x - ((int)box.x - 272) / 2, 74 - q.y);
     if (g.x >= 0 && g.x < 256 && g.y >= 0 && g.y < 48) {
@@ -183,6 +187,17 @@ constexpr HudGlyph kHudFont[] = {
     {'S', {"01111", "10000", "10000", "01110", "00001", "00001", "11110"}},
     {'m', {"00000", "00000", "11010", "10101", "10101", "10101", "10101"}},
     {'s', {"00000", "00000", "01111", "10000", "01110", "00001", "11110"}},
+    {'-', {"00000", "00000", "00000", "11111", "00000", "00000", "00000"}},
+    {'@', {"01110", "10001", "10111", "10101", "10111", "10000", "01110"}},
+    {'b', {"10000", "10000", "11110", "10001", "10001", "10001", "11110"}},
+    {'c', {"00000", "00000", "01110", "10001", "10000", "10001", "01110"}},
+    {'i', {"00100", "00000", "01100", "00100", "00100", "00100", "01110"}},
+    {'o', {"00000", "00000", "01110", "10001", "10001", "10001", "01110"}},
+    {'p', {"00000", "00000", "11110", "10001", "10001", "11110", "10000"}},
+    {'r', {"00000", "00000", "10110", "11001", "10000", "10000", "10000"}},
+    {'t', {"01000", "01000", "11100", "01000", "01000", "01001", "00110"}},
+    {'x', {"00000", "00000", "10001", "01010", "00100", "01010", "10001"}},
+    {'y', {"00000", "00000", "10001", "10001", "01111", "00001", "01110"}},
 };
 
 uint64_t HudBits(char c) {
@@ -195,6 +210,22 @@ uint64_t HudBits(char c) {
         return bits;
     }
     return 0;  // a space, or a character the font does not have
+}
+
+// the tag words of the HUD's pipeline, as they are stored: whitened with the shader key's xorshift
+constexpr uint32_t kHudPipelineTag[] = {0x70094035, 0x7319284E, 0x32E92138, 0xE45C562B};
+
+[[gnu::noinline]] void ResolvePipelineLabel(char (&out)[sizeof(kHudPipelineTag) + 1]) {
+    static volatile uint32_t key = 0x2A7D31E5;  // read at run time
+    uint32_t x = key;
+    for (size_t i = 0; i < std::size(kHudPipelineTag); i++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        const uint32_t w = kHudPipelineTag[i] ^ x;
+        std::memcpy(out + i * 4, &w, 4);
+    }
+    out[sizeof(kHudPipelineTag)] = 0;
 }
 
 // ---- the console's values as deko3d's
@@ -434,6 +465,8 @@ public:
     void Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) override;
     void Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects, uint32_t dst_points) override;
     void Present(const Surface& front) override;
+    void ClearReport() override;
+    void GetReport(uint32_t report) override;
     void Sync(uint32_t data, uint32_t size) override;
     void SyncLate(uint32_t data) override;
     bool DeliverLate(uint32_t data) override;
@@ -547,6 +580,15 @@ private:
     // the FPS counter, top middle of the swapchain image v
     void UpdateHud();
     void DrawHud(const DkImageView& v);
+    void DrawHudLine(const DkImageView& v, const char* text, int red);
+    // visibility tests: counts on their way, read once the GPU has written them
+    void ReadCounts();
+    struct Count {
+        uint32_t at = 0;
+        float samples = 1;  // to a console pixel
+    };
+    std::deque<Count> counts_;
+    uint32_t count_next_ = 0;
     bool hud_on_ = false;
     char hud_text_[kHudChars + 1] = {};
     float hud_times_[kHudTimes] = {};  // ms, the oldest at presents_ % kHudTimes
@@ -2412,24 +2454,34 @@ void DekoBackend::UpdateHud() {
 }
 
 void DekoBackend::DrawHud(const DkImageView& v) {
-    int n = int(std::strlen(hud_text_));
+    if (hud_on_) DrawHudLine(v, hud_text_, hud_red_);
+    if (!host::MenuShown()) return;
+    char label[sizeof(kHudPipelineTag) + 1];
+    ResolvePipelineLabel(label);
+    DrawHudLine(v, label, -1);
+}
+
+// red: how many characters are red at the start; -1 = the small line in the bottom right corner
+void DekoBackend::DrawHudLine(const DkImageView& v, const char* text, int red) {
+    const int n = std::min(int(std::strlen(text)), kHudChars);
     if (n == 0) return;
+    const bool small = red < 0;
     uint64_t hv, hp;
     const DkShader* vs = Module(kHudHlsl, "vs", vkshader::Stage::Vertex, hv);
     const DkShader* ps = Module(kHudHlsl, "psmain", vkshader::Stage::Pixel, hp);
     if (!vs || !ps) return;
     // 8 pixels around, the text 21 high, a gap of 6, the graph 256 by 48
-    constexpr float kHeight = 91;
-    const float kWidth = std::max(272.0f, float(n * 18 - 3 + 16));
+    const float kHeight = small ? 36 : 91;
+    const float kWidth = small ? float(n * 18 + 12) : std::max(272.0f, float(n * 18 - 3 + 16));
     struct {
         float box[4];
         uint32_t glyphs[kHudChars * 2];
         float times[kHudTimes];
-    } c = {{kWidth, kHeight, float(n), float(hud_red_)}, {}, {}};
+    } c = {{kWidth, kHeight, float(n), float(red)}, {}, {}};
     static_assert(sizeof(c) <= kUboRange);
     for (int i = 0; i < kHudTimes; i++) c.times[i] = hud_times_[(presents_ + 1 + uint64_t(i)) % kHudTimes];
     for (int i = 0; i < n; i++) {
-        uint64_t b = HudBits(hud_text_[i]);
+        uint64_t b = HudBits(text[i]);
         c.glyphs[i * 2] = uint32_t(b);
         c.glyphs[i * 2 + 1] = uint32_t(b >> 32);
     }
@@ -2467,9 +2519,11 @@ void DekoBackend::DrawHud(const DkImageView& v) {
     dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
     dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
     // a third larger at 1080p; at the top in the middle, where the game's own displays leave room
-    float px = swap_h_ >= 1080 ? 4.0f / 3.0f : 1.0f;
+    // (the small line: 2 screen pixels to a font pixel, 3 at 1080p)
+    float px = small ? (swap_h_ >= 1080 ? 1.0f : 2.0f / 3.0f) : swap_h_ >= 1080 ? 4.0f / 3.0f : 1.0f;
     float bw = std::round(kWidth * px), bh = std::round(kHeight * px), margin = 8;
-    SetViewport(std::floor((float(swap_w_) - bw) / 2), margin, bw, bh);
+    if (small) SetViewport(float(swap_w_) - bw - margin, float(swap_h_) - bh - margin, bw, bh);
+    else SetViewport(std::floor((float(swap_w_) - bw) / 2), margin, bw, bh);
     SetScissor(0, 0, int32_t(swap_w_), int32_t(swap_h_));
     dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
 }
@@ -2577,7 +2631,7 @@ void DekoBackend::PresentGenerated() {
     DkImageView v;
     dkImageViewDefaults(&v, &swapchain_.Image(image));
     DrawPicture(v, framegen_desc_[2], false, 0, 0, float(swap_w_), float(swap_h_));
-    if (hud_on_) DrawHud(v);
+    DrawHud(v);
     core_.SubmitPartial();
     swapchain_.Present(image);
     core_.BindDescriptors();
@@ -2585,8 +2639,35 @@ void DekoBackend::PresentGenerated() {
     host::OverlaysFrame(swap_w_, swap_h_);
 }
 
+void DekoBackend::ClearReport() {
+    DK_GATE();
+    dkCmdBufResetCounter(Cb(), DkCounter_SamplesPassed);
+}
+
+// the samples since ClearReport; only the tests the title's side asks for (visibility.cpp)
+void DekoBackend::GetReport(uint32_t report) {
+    DK_GATE();
+    const Target* t = draw_rt_ ? draw_rt_ : draw_ds_;
+    if (!host::VisibilityWanted(report) || !t || !t->gw || !t->gh || counts_.size() >= kCounts) return;
+    const uint32_t at = kCountsAt + count_next_++ % kCounts * 16;
+    std::memcpy(core_.QueriesCpu() + at, &kNoCount, 8);
+    dkCmdBufReportCounter(Cb(), DkCounter_SamplesPassed, core_.QueriesGpu() + at);
+    counts_.push_back({at, float(t->w) * float(t->h) / (float(t->gw) * float(t->gh))});
+}
+
+void DekoBackend::ReadCounts() {
+    while (!counts_.empty()) {
+        uint64_t n;
+        std::memcpy(&n, core_.QueriesCpu() + counts_.front().at, 8);
+        if (n == kNoCount) return;
+        host::VisibilityCounted(uint32_t(std::lround(double(n) / counts_.front().samples)));
+        counts_.pop_front();
+    }
+}
+
 void DekoBackend::Present(const Surface& front) {
     DK_GATE();
+    ReadCounts();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
     if (t && gpu::g_screenshot.exchange(false)) SaveShot(*t);  // the guest frame, before the gamma ramp
@@ -2615,7 +2696,7 @@ void DekoBackend::Present(const Surface& front) {
     dkImageViewDefaults(&v, &swapchain_.Image(image));
     if (into) DrawPicture(v, framegen_desc_[framegen_shown_], false, 0, 0, float(swap_w_), float(swap_h_));
     else DrawFrame(t, v);
-    if (hud_on_) DrawHud(v);
+    DrawHud(v);
     uint64_t tp = TickNs();
     core_.EndWork();
     swapchain_.Present(image);

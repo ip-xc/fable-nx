@@ -394,22 +394,3 @@ X86_FUNC(sub_008502C0) {
     d3d::NoteProgramLoad(ctx.eax, ctx.edx);
     ctx.esp += 4;
 }
-
-// 0x12F7F0 (ebx test index) is the XDK's GetVisibilityTestResult inlined: it waits until the NV2A has written the
-// 16-byte report at [[g_pDevice]+0x7D4+(index>>8)*4]+(index&0xFF)*16 (time, -, pixel count, status != -1). The HLE
-// renderer runs no occlusion queries, so a pending report is completed here as fully visible.
-X86_EXTERN_FUNC(__imp__sub_0012F7F0);
-X86_FUNC(sub_0012F7F0) {
-    uint32_t dev = kernel::R32(0x862288);
-    uint32_t table = dev ? kernel::R32(dev + 0x7D4 + (ctx.ebx >> 8) * 4) : 0;
-    if (table) {
-        uint32_t r = table + (ctx.ebx & 0xFF) * 16;
-        if (kernel::R32(r + 0xC) == 0xFFFFFFFFu) {
-            kernel::W32(r + 8, 640 * 480);  // pixels drawn
-            kernel::W32(r + 0xC, 0);
-            static int logged = 0;
-            if (logged++ < 4) LOGR("fable: visibility test %X answered as visible (report %08X)", ctx.ebx, r);
-        }
-    }
-    __imp__sub_0012F7F0(ctx, base);
-}

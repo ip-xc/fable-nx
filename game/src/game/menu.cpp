@@ -2,6 +2,7 @@
 // loads them (menu_defs.cpp); here their actions are taken before the game sees them, so that no value of ours reaches
 // its options object (0x1F20A5) or Profile.bin. The values live in the settings file (switch/main.cpp).
 #ifdef __SWITCH__
+#include <atomic>
 #include <map>
 #include <string>
 
@@ -13,6 +14,8 @@
 #include "kernel/memory.h"
 
 X86_EXTERN_FUNC(__imp__sub_0024F72E);
+X86_EXTERN_FUNC(__imp__sub_00313565);
+X86_EXTERN_FUNC(__imp__sub_00315326);
 X86_EXTERN_FUNC(__imp__sub_0031B2A8);
 X86_EXTERN_FUNC(__imp__sub_0031BF51);
 X86_EXTERN_FUNC(__imp__sub_0036E6B0);
@@ -24,8 +27,10 @@ using namespace fable_menu;
 using kernel::R32;
 using kernel::W32;
 
+constexpr uint32_t kQuitGame = 0x55;      // the action of the pause menu's "Are you sure?" (UI_MENU_ENTRY_QUIT_CONFIRM)
 constexpr uint32_t kFrontEnd = 0x98B234;  // the title menu's object, null in the game
 
+std::atomic<bool> g_front{false}, g_pause{false};  // the title menu, the pause menu is there (host::MenuShown)
 bool g_pages = false;  // the definitions hold our pages
 // the choices made last, one per action, to show the values again after a reset; cleared with the title menu's pages
 std::map<uint32_t, uint32_t> g_choices;
@@ -129,10 +134,25 @@ void Act(X86Context& ctx, uint32_t action, uint32_t event) {
 
 }  // namespace
 
+bool host::MenuShown() { return g_pause || (g_front && R32(kFrontEnd)); }
+
+// 0x315326 (thiscall): the pause menu opens
+X86_FUNC(sub_00315326) {
+    __imp__sub_00315326(ctx, base);
+    g_pause = true;
+}
+
+// 0x313565 (thiscall): it closes
+X86_FUNC(sub_00313565) {
+    g_pause = false;
+    __imp__sub_00313565(ctx, base);
+}
+
 // 0x24F72E (thiscall, one argument): the menus' actions
 X86_FUNC(sub_0024F72E) {
     uint32_t event = R32(R32(ctx.esp + 4));
     uint32_t action = event ? R32(event) : 0;
+    if (action == kQuitGame) g_pause = false;  // the loading picture comes before the menu closes
     if (action < kFirst || action > kLast) {
         __imp__sub_0024F72E(ctx, base);
         return;
@@ -158,6 +178,8 @@ X86_FUNC(sub_0031B2A8) {
     uint32_t front = ctx.ecx;
     g_choices.clear();
     __imp__sub_0031B2A8(ctx, base);
+    g_front = true;
+    g_pause = false;
     if (!g_pages) return;
     MakePage(ctx, front, kOpenSettings, kSettingsPage);
     MakePage(ctx, front, kOpenDisplay, kDisplayPage);

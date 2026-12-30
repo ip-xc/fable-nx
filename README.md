@@ -22,6 +22,7 @@ graphics API), DirectSound and the controllers.
 | Loading a save from the title menu, Oakvale | ✅ |
 | Saving by hand, loading a save from the pause menu | ✅ (since v0.4.1). The screen stays black for a few seconds, see [How it works](#how-it-works) |
 | The hero's skin and face | ✅ (since v0.4.1, black before) |
+| The sun's glow | ✅ (since v0.4.2 with deko3d, the default renderer; it shone through the ground and walls before) |
 | Going from one region to the next | ✅ on the one way tested (cliff path to the Abandoned Road). See [Loading](#loading) |
 | Pause menu, the game's own Options | ✅ |
 | **Switch Settings** in the title menu and the pause menu | ✅ (Display, Performance, Controls) |

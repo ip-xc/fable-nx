@@ -45,6 +45,12 @@ uint32_t MenuGet(uint32_t action);
 void MenuSet(uint32_t action, uint32_t value);
 void MenuReset(uint32_t action);
 void MenuSave();
+// the game's title or pause menu is on the screen (menu.cpp)
+bool MenuShown();
+// visibility tests (visibility.cpp): whether the count for the report at this physical address is wanted, and the
+// newest count in the console's pixels
+bool VisibilityWanted(uint32_t report);
+void VisibilityCounted(uint32_t pixels);
 // cpu_mhz, gpu_mhz, mem_mhz from the settings (clocks.cpp): name is "cpu", "gpu" or "mem", 0 the system's clock
 void SetGpuBoost(bool on);  // takes effect with the next WatchClocks
 bool GpuBoost();

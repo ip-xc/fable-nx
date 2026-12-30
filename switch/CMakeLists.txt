@@ -160,7 +160,7 @@ if(HAVE_GEN)
         -Wl,--end-group)
 
     nx_generate_nacp(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fable.nacp
-        NAME "Fable: The Lost Chapters" AUTHOR "fable-nx" VERSION "0.0.1")
+        NAME "Fable: The Lost Chapters" AUTHOR "@ip-xc" VERSION "0.0.1")
     set(ICON ${HOST}/icon.jpg)
     if(EXISTS ${ICON})
         nx_create_nro(fable NACP ${CMAKE_CURRENT_BINARY_DIR}/fable.nacp ICON ${ICON})
